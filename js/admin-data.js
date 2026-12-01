@@ -93,7 +93,7 @@
                 phone: "",
                 email: "",
                 address: "",
-                logo: "images.jpg",
+                logo: "asserts/images/images.jpg",
                 defaultYearId: yearId,
                 defaultTermId: termIds[2],
                 showPositions: true,

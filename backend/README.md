@@ -1,15 +1,20 @@
 # Eagles Progress Report API
 
-This folder contains the Node.js and Express backend. The frontend communicates only with this API; database credentials and database connections remain server-side. Authentication, administrator workflows, and teacher workflows are not implemented in Stage 1.
+This folder contains the Node.js and Express backend. The frontend communicates only with this API; database credentials and database connections remain server-side. Administrator login/session identity, dashboard statistics, academic-calendar management, and teacher OTP/result workflows are implemented.
 
 ## Database design
 
 - `users` stores login identities and roles; `teacher_profiles` extends teacher users.
 - `students` stores learner details. `classes` and `subjects` are reusable references, while `academic_years` own `terms`.
-- `teacher_subject_assignments` links teachers, classes, subjects, and academic years. `student_class_assignments` records student enrollment history and permits one active class per student per year.
+- `teacher_subject_assignments` links teachers, subjects, and academic periods; legacy class-based assignments remain supported. `student_class_assignments` records student enrollment history and permits one active class per student per year.
 - `student_subject_marks` links an enrollment, matching teacher assignment, subject, term, and academic year. Composite foreign keys enforce consistent relationships; uniqueness and a 0-100 check protect mark records.
-- `otp_authentication_records` is a foundation for hashed, expiring OTP challenges; `audit_logs` records actions and related entities.
+- `teacher_auth_sessions` stores hashed opaque teacher sessions and CSRF tokens. `teacher_subject_results` stores results submitted by the assigned teacher for a student, subject, and active period.
+- `otp_authentication_records` remains an unused legacy foundation; teacher one-time passwords are issued and verified by Supabase Auth and are never stored in this database.
 - Migration 002 adds `subject_form_offerings` for verified curriculum mappings, constrained teacher identity fields, and a hashed-token `auth_sessions` foundation.
+- Migration 004 adds partial unique indexes allowing at most one active academic year and at most one open term per academic year. It aborts without changing data if existing rows conflict.
+- Migration 007 adds creation timestamps and case-insensitive uniqueness for academic-year labels and term names. It aborts if existing calendar names conflict.
+- Migration 008 adds teacher contact/status fields, period-specific subject assignments, teacher sessions, and teacher-submitted results while preserving legacy class assignments and marks.
+- Migration 009 adds guardian details used by the live administrator student records.
 
 ## Local environment
 
@@ -19,7 +24,7 @@ Use Node.js 20 or newer. From this folder, copy `.env.example` to `.env` and set
 Copy-Item .env.example .env
 ```
 
-`NODE_ENV` defaults to `development`, `PORT` defaults to `3000`, and local frontend origins default to `http://localhost:5501` and `http://127.0.0.1:5501`. A database URL is optional outside production. Production requires `DATABASE_URL` and `FRONTEND_ORIGINS`.
+`NODE_ENV` defaults to `development`, `PORT` defaults to `3000`, and local frontend origins default to `http://localhost:5501`, `http://127.0.0.1:5501`, and `http://[::1]:5501`. A database URL is optional for starting the API outside production, but database-backed endpoints—including administrator login—require `DATABASE_URL`. Production requires `DATABASE_URL` and `FRONTEND_ORIGINS`. The application database and administrator provisioning must target the same database and schema.
 
 Keep `.env` out of version control. The repository ignores it; do not commit, paste into frontend files, or expose database credentials in logs or support requests. The production database URL must be a server-side PostgreSQL connection URL using `postgres://` or `postgresql://`. Do not add SSL parameters to the URL: the backend requires TLS with certificate verification enabled.
 
@@ -33,39 +38,167 @@ Set these variables in the Render service's environment settings. Store the data
 NODE_ENV=production
 DATABASE_URL=<server-side PostgreSQL connection URL>
 FRONTEND_ORIGINS=https://eaglesprogressreport.vercel.app
+SUPABASE_URL=https://<project-ref>.supabase.co
+SUPABASE_ANON_KEY=<project-anon-key>
+# Optional server-side secret for Admin inviteUserByEmail requests:
+# SUPABASE_SERVICE_ROLE_KEY=<server-side-service-role-key>
+# Optional; add this exact URL to Supabase Auth's allowed redirect URLs:
+# SUPABASE_AUTH_REDIRECT_URL=https://eaglesprogressreport.vercel.app/login.html
 ```
 
-Add any additional frontend origins as exact comma-separated HTTP/HTTPS origins, without paths, query strings, or fragments. The API permits requests without an `Origin` header and does not allow CORS credentials.
+Add any additional frontend origins as exact comma-separated HTTP/HTTPS origins, without paths, query strings, or fragments. Credentialed CORS is allowed only for these exact origins. The API permits requests without an `Origin` header.
 
 The PostgreSQL pool is limited to 10 connections per Render process, with bounded connection and query timeouts. Pool capacity is per process: account for the maximum number of Render instances and other clients when staying within Supabase connection limits.
+
+## Private administrator provisioning
+
+The first administrator is provisioned only after migrations 001 and 002 and before migration 003. Use the private `scripts/provision-admin.js` CLI; there is no HTTP registration endpoint. The CLI fails closed unless all three target settings are provided separately from the migration connection:
+
+```text
+ADMIN_PROVISIONING_DATABASE_URL=<server-side provisioning connection URL>
+ADMIN_PROVISIONING_DATABASE_NAME=<expected database name>
+ADMIN_PROVISIONING_SCHEMA=<expected schema name>
+ADMIN_PROVISIONING_DATABASE_SSL_CA_FILE=<optional provisioning CA path>
+```
+
+Before using the provisioning CLI, a trusted, non-superuser function-owner connection must install the protected function. The installer retains its no-argument local-test mode, which accepts only the fixed loopback provisioning-test database and its external identity marker. Production installation requires all of:
+
+```text
+ADMIN_PROVISIONING_FUNCTION_DATABASE_URL=<trusted PostgreSQL URL>
+ADMIN_PROVISIONING_FUNCTION_DATABASE_HOST=<exact Supabase hostname>
+ADMIN_PROVISIONING_FUNCTION_DATABASE_NAME=<expected database name>
+ADMIN_PROVISIONING_FUNCTION_SCHEMA=public
+ADMIN_PROVISIONING_FUNCTION_OWNER=<connected non-superuser function-owner role>
+ADMIN_PROVISIONING_FUNCTION_ROLE=<least-privilege provisioning role>
+ADMIN_PROVISIONING_FUNCTION_DATABASE_SSL_CA_FILE=<optional trusted CA file>
+```
+
+The function-owner and provisioning roles must already exist. The owner must be a non-elevated role with schema `USAGE`/`CREATE`, `users` column `INSERT` on email/role/active/password, and `SELECT` on role and migration version; it must not have direct `users` update/delete/truncate privileges. The provisioning role must have schema `USAGE`, the required read-only column privileges for `users` and `schema_migrations`, and no direct `users` write privileges or elevated role attributes. The installer verifies those conditions; it grants no schema/table privileges. It uses the shared advisory lock, validates the Supabase hostname, URL username, actual database, `public` schema, exact 001/002 migration checkpoint, users indexes, and absence of an existing administrator or provisioning function before DDL. It requires a command-line confirmation matching the configured `host/database/schema`, uses the backend TLS configuration with certificate verification enabled, and installs only the fixed `SECURITY DEFINER` function plus its owner and execute ACL. It never creates an administrator.
+
+After separately approving and configuring the trusted target, production installation is explicitly invoked as:
+
+```powershell
+npm run db:install-provisioning-function -- --production --confirm-target <host>/<database>/public
+```
+
+The command refuses other schemas, non-Supabase hosts, mismatched confirmations, unverified TLS, malformed prerequisites, and provisioner roles with direct write or elevated privileges. Do not pass credentials in command-line arguments. The trusted connection URL and CA path remain environment configuration; installer errors suppress target details. The production installer is not the local test installer and must not be used until the target and required roles have been separately reviewed and approved.
+
+The CLI verifies the connected database, schema, `users.id` UUID default, expected email and administrator uniqueness indexes, and the exact `schema_migrations` checkpoint (`001_initial_schema.sql` and `002_integrity_and_auth_foundation.sql`) before prompting for a concealed password. It uses Argon2id, the migration runner's transaction-scoped advisory lock, parameterized SQL, and refuses existing administrators and duplicate emails. It never uses `DATABASE_URL`, accepts passwords only through concealed input, and never modifies `schema_migrations`. Status mode performs an unlocked, read-only diagnostic check and may become stale if another process changes the database concurrently.
+
+If the commit outcome is uncertain, the CLI does not retry or claim success. Verify the account with the read-only status command:
+
+```powershell
+npm run db:provision-admin -- --status --email administrator@example.com
+```
+
+The local provisioning-test role is `eagles_provisioning_test`. The initializer creates a separate `eagles_progress_report_provisioning_test` database and stores its generated password and identity marker outside the repository. After migrations 001 and 002 are applied in that dedicated database, a trusted migration-owned `SECURITY DEFINER` function creates the first active administrator. The provisioning role receives only database `CONNECT`, schema `USAGE`, column-level `SELECT` on the account and migration-ledger fields, and `EXECUTE` on that one fixed function; it receives no direct `INSERT`, `UPDATE`, or `DELETE` privilege on `users`. The function uses a fixed `search_path`, fully qualified objects, the shared advisory lock `74291863`, and enforces the single-active-administrator operation. PostgreSQL's normal permission on `pg_advisory_xact_lock` is used; no application-table DDL privilege is granted. The role must not own the schema, have `CREATE`, `ALTER`, `UPDATE`, `DELETE`, migration-ledger write, `CREATEROLE`, `CREATEDB`, or `SUPERUSER` privileges.
+
+## Administrator authentication
+
+The administrator auth API provides password login, server-side sessions, logout, and `GET /api/auth/me`. The protected `GET /api/admin/dashboard/stats` endpoint returns database-backed overview totals and active reporting-period completion counts. The academic calendar API provides `GET` and `POST /api/admin/academic-years`, `GET` and `POST /api/admin/terms`, and `PATCH /api/admin/academic-years/:id/active` and `/api/admin/terms/:id/active`.
+
+The admin Teachers view uses `GET /api/admin/teachers`, `GET /api/admin/subjects`, `POST /api/admin/teachers`, and `POST /api/admin/teachers/:id/resend-invite`. Creating a teacher requires an active academic year and open term; the request creates a teacher profile and subject assignments in one transaction, then asks Supabase Auth to send an invitation. If `SUPABASE_SERVICE_ROLE_KEY` is configured, the backend uses the Admin invite endpoint; otherwise it retains the OTP `create_user` request. Email delivery failures are logged with the provider's error and do not roll back the teacher record. Configure SMTP, invitation/OTP templates, the project's allowed redirect URLs, and OTP expiry in Supabase Auth settings. Requests that create or change records require the administrator session's CSRF token.
+
+The admin Students view uses `GET /api/admin/students`, `GET /api/admin/classes`, `POST /api/admin/students`, and `PUT /api/admin/students/:id`. Student class placement uses `student_class_assignments` and permits one active class per student in the active academic year; omit the class to leave the student unassigned. Apply migration 009 before using the student endpoints.
+
+Teacher login uses `POST /api/auth/teacher/send-otp` and `POST /api/auth/teacher/verify-otp`. Configure the Supabase email template to display its OTP token (`{{ .Token }}`), not only a confirmation link. Supabase Auth verifies the OTP; the API stores only a hashed opaque session token and hashed CSRF token associated with the teacher profile. The protected teacher API includes `GET /api/teacher/me`, `/my-subjects`, `/my-classes`, `/students`, `/progress`, and `/students/:id/report`, plus `PUT /api/teacher/students/:id/results`. Report previews include all subjects and available marks, while result writes are restricted server-side to the teacher's active-period subject and class assignments. Teacher state is not stored in `localStorage`.
+
+The session cookie is named `eagles_session`, contains an opaque random token, and stores only
+SHA-256 token hashes in `auth_sessions`. Sessions have a 30-minute idle timeout and an 8-hour
+absolute lifetime. Teacher sessions use a separate `eagles_teacher_session` cookie with the same timeout and security policy.
+
+Cookie policy:
+
+- Production uses `HttpOnly`, `Secure`, `SameSite=None`, and no explicit `Domain`.
+- Development uses `HttpOnly`, `Secure=false`, and `SameSite=Lax`.
+- `__Host-` is not used because the approved frontend is documented as a separately deployed
+  origin and the cookie must be readable from the API deployment.
+- Production frontend deployments must set the `eagles-api-base` meta tag in
+  `login.html`, `admin-dashboard.html`, `teacher-dashboard.html`, and `reports.html` to the backend HTTP/HTTPS origin, for example
+  `<meta name="eagles-api-base" content="https://api.example">`. The frontend reports a clear
+  configuration error if this is missing or invalid rather than assuming the frontend origin.
+  Localhost development defaults to port `3000` on the same loopback hostname as the frontend,
+  keeping the session cookie same-site. Set the meta tag explicitly when using a different local
+  API address. Cross-origin production deployments also require HTTPS,
+  exact `FRONTEND_ORIGINS`, and credentialed CORS.
+- `SameSite=None` requires HTTPS in production. If the frontend and API share a registrable site,
+  `SameSite=Lax` may be revisited, but it must not be changed solely to mask an origin mismatch.
+
+State-changing cookie-authenticated requests require both an exact allowed `Origin` and the
+per-session `X-CSRF-Token` returned at login. Admin and teacher CSRF tokens are stored separately
+in the tab's `sessionStorage`; only their SHA-256 hashes are stored in the corresponding session tables.
+
+The application must never accept or use a user, role, or teacher ID supplied in request data.
+Authentication and result-write authorization are enforced by the API. Database actor attribution
+and least-privilege production role design remain separate operational requirements.
+
+Provisioning creates the first administrator at the 001/002 migration checkpoint, but login
+requires migration `003_auth_security.sql`, and session creation also requires
+`005_auth_session_activity.sql`. The dashboard name and reporting-period statistics also require
+`004_academic_period_uniqueness.sql`, `006_admin_display_name.sql`, and
+`007_academic_calendar_records.sql`. The application does not apply migrations automatically.
+Apply these migrations only through the separately reviewed migration procedure for the
+intended database.
 
 ## Health and tests
 
 - `GET /api/health` checks application health without contacting PostgreSQL.
 - `GET /api/health?check=database` runs `SELECT 1`; database failures return a generic `503`.
-- Run database-independent tests with `node --test` from this folder. These tests use fake pools and do not connect to a database.
-- PostgreSQL integration tests are currently unconditionally disabled in `test/stage1-postgres.integration.mjs`. `node --test` may discover the placeholder, but always skips it. No environment variable or opt-in flag can activate it, and the current file contains no PostgreSQL connection mechanism or database operations.
-- Integration execution cannot be implemented until a separately provisioned disposable local PostgreSQL environment is available and its server and database identity can be independently verified. Future testing must use a restricted test role and an isolated schema, with cleanup limited strictly to resources created by the test. Arbitrary external database URLs, including Supabase URLs, must never be accepted by that harness.
-- Future integration coverage must include migration ordering, migration-ledger behavior, transactional rollback, advisory-lock concurrency, and the approved database constraints. The migration runner's exact advisory-lock contract is to begin a transaction and then execute `SELECT pg_advisory_xact_lock($1)` with lock ID `74291863`; this lock is transaction-scoped. Any future concurrency test must use that same ID and transaction-scoped acquisition pattern.
+- `npm test` and `npm run test:unit` run only database-independent tests: application/configuration tests, migration-runner tests with mocks and temporary files, local target-policy tests, and static migration checks. They do not start Docker, connect to a database, execute migrations, or contact Supabase. The Stage 1 placeholder in `test/stage1-postgres.integration.mjs` remains unconditionally disabled, always skips when discovered, and has no connection path.
+- `npm run test:integration:stage2` explicitly selects `test/stage2-postgres.integration.test.js`. That test is skipped unless both `NODE_ENV=test` and `STAGE2_POSTGRES_INTEGRATION=1` are set, and then still verifies the local endpoint, Docker port binding, role, server version, database, and identity marker before test mutations. Provisioning and integration execution are separate actions and each requires separate explicit authorization; do not set these values or run this command without that authorization.
+- `npm run test:integration:provision-admin` explicitly selects `test/provision-admin-postgres.integration.test.js`. It is skipped unless both `NODE_ENV=test` and `STAGE2_POSTGRES_PROVISIONING_INTEGRATION=1` are set. It requires the separate `eagles_progress_report_provisioning_test` database, its dedicated identity marker, PostgreSQL 17, the approved loopback port, and the exact 001–002 checkpoint; it must never be pointed at Supabase, production, the shared Stage 2 database, or a database that has already applied migration 003 or later.
+- Stage 2 is restricted to PostgreSQL 17 at `127.0.0.1:54329`, database `eagles_progress_report_test`, and schema `eagles_stage2`. The harness rejects other hosts, ports, databases, roles, query parameters, and arbitrary external database URLs, including Supabase URLs. It also checks the actual Docker port binding, server version, server port, connected database and role, and the exact unique database identity marker.
+- The identity marker is generated during local provisioning and stored in `%LOCALAPPDATA%\EaglesProgressReport\stage2\database-identity`, separate from PostgreSQL. Bootstrap stores the marker in `eagles_stage2.stage2_database_identity`; every migration or application connection in the integration test verifies the connected database, role, server version and port, and exact marker before migration or test-data mutation. Credentials, the marker, and bootstrap SQL remain outside the synchronized workspace; the credential directory is ACL-restricted to the current Windows user, Local System, and local Administrators.
+- The roles have distinct responsibilities: `stage2_bootstrap` is the container's initial PostgreSQL superuser, used only by the image's first-start initialization to apply the local bootstrap SQL; `eagles_migration_test` owns the two local test schemas and runs migrations; `eagles_app_test` has only the table privileges needed by the Stage 2 fixtures; and `eagles_provisioning_test` has only the narrowly scoped function-execution and read privileges described above. Public database `CONNECT`, temporary-table, and database `CREATE` privileges are revoked on the dedicated provisioning database. The application and provisioning roles have no schema `CREATE`, table `INSERT`/`UPDATE`/`DELETE`, database creation, role-management, or ownership privileges. No separate production administrator role is created by this local harness.
+- The Stage 2 roles use `eagles_stage2, pg_catalog`; the provisioning roles use `eagles_provisioning, pg_catalog`. The migration runner also sets this path transaction-locally during each migration run; neither setting adds `public` to the integration path.
+- Provisioning assets are `compose.stage2.yml` and `scripts/initialize-stage2-local.ps1`. The initializer requires `-ConfirmProvisioning`, refuses an existing credential directory, container, or named Docker volume, and only writes local provisioning files; it does not start containers. PostgreSQL's public port mapping is explicitly loopback-only (`127.0.0.1:54329:5432`). Local integration disables TLS only in the tightly scoped test pool policy; development and production pools continue to require verified TLS.
+- Migration-created schema objects and the `schema_migrations` ledger are persistent setup and must remain in place. The integration suite never drops or truncates schema objects and never removes Docker resources. Failed-migration coverage checks that transactional DDL and the attempted ledger row are rolled back without deleting database resources. Test fixtures use transactions and are rolled back; the migration ledger and schema are asserted to persist.
+- Integration coverage includes ordered migration application, idempotent ledger behavior, isolated-schema placement, transactional failure rollback, advisory-lock concurrency using `SELECT pg_advisory_xact_lock($1)` with lock ID `74291863` after `BEGIN`, database constraints, and application-role privilege limits. No credentials are printed, passed in command-line arguments, or committed.
+
+Local provisioning and integration testing are separate steps. Each requires explicit approval before its corresponding command is run. After separately authorizing local provisioning, from this folder:
+
+```powershell
+.\scripts\initialize-stage2-local.ps1 -ConfirmProvisioning
+$env:STAGE2_LOCAL_DIR = Join-Path $env:LOCALAPPDATA 'EaglesProgressReport\stage2'
+docker compose -f .\compose.stage2.yml up -d
+```
+
+Only after separate authorization to execute the PostgreSQL integration tests:
+
+```powershell
+$env:NODE_ENV = 'test'
+$env:STAGE2_POSTGRES_INTEGRATION = '1'
+node --test .\test\stage2-postgres.integration.test.js
+```
+
+Do not run either command as part of database-independent validation. Do not remove the named Docker volume or automatically clean up either database.
+
+If initialization stops part way through, stop and inspect the protected credential directory, Docker container, named volume, and the two database identity markers before retrying. The initializer never overwrites an existing credential directory, container, or volume. A missing provisioning role or function is a setup failure: repair it with a separately reviewed local bootstrap/setup action, then rerun the gated checks; do not grant the role direct table INSERT and do not reuse the Stage 2 database. An existing Stage 2 environment remains untouched. For a fresh provisioning environment, use a new explicitly marked local database and credentials, verify the database name, schema, marker, role, PostgreSQL 17 and loopback port, and only then apply migrations 001 and 002. Never point `STAGE2_LOCAL_DIR`, either integration flag, or a provisioning URL at the repository, Supabase, or production.
 
 ## Migration safety
 
-Migrations in `src/db/migrations/` are applied in filename order by the migration runner. The runner uses a transaction and an advisory lock, and records applied filenames in `schema_migrations`. Migration `001_initial_schema.sql` is immutable; `002_integrity_and_auth_foundation.sql` is additive and refuses incompatible legacy teacher profiles before changing the schema.
+Migrations in `src/db/migrations/` are applied in filename order by `src/db/migration-runner.js`, which accepts an injected pool and migration directory. The CLI wrapper remains `scripts/migrate.js`. The runner validates and quotes the schema, sets a transaction-local search path, acquires the advisory lock after beginning a transaction, and records applied filenames in `schema_migrations`. Migration `001_initial_schema.sql` is immutable; `002_integrity_and_auth_foundation.sql` is additive and refuses incompatible legacy teacher profiles before changing the schema.
 
-Stage 1 does not connect to a database or execute migrations. Do not execute migrations against production or a persistent development database without a separately reviewed, explicitly authorized migration procedure and verified backup. No subject-to-form offerings or user-role backfills are guessed by migration 002.
+Migration `004_academic_period_uniqueness.sql` checks for multiple active academic years and multiple open terms within a year before creating its unique indexes. It does not choose or update records to resolve conflicts; review conflicting rows explicitly before retrying. This migration has not been run against Supabase.
 
-No PostgreSQL integration test is run as part of Stage 1. The placeholder cannot connect to PostgreSQL or alter any database.
+Migration `007_academic_calendar_records.sql` adds timestamps and normalized unique indexes for academic-year labels and term names. It also refuses conflicting existing names without changing records; review duplicates explicitly before retrying. It has not been run against Supabase.
 
-## Future mark-write authorization requirements
+Migration `008_teacher_workflows.sql` is prepared but has not been applied. It backfills teacher names, email, and active status from existing teacher/user rows and fails closed if a profile has a blank name. It preserves existing class-based assignment and mark records while allowing new period-only assignments. Review the migration and confirm the intended database and backup before applying it; teacher APIs require migration 008.
 
-Future mark-write transactions must, in one transaction:
+Unit tests do not connect to a database, execute migrations, or contact Supabase; Supabase Auth requests are stubbed in tests. Do not execute migrations against production or a persistent development database without a separately reviewed, explicitly authorized migration procedure and verified backup. No subject-to-form offerings or user-role backfills are guessed by migration 002.
+
+Do not use Docker volume removal, broad cleanup commands, or cleanup scripts for this environment. A mismatched or existing local volume is a stop condition and must not be deleted or reset by the harness. No PostgreSQL integration test was run as part of this implementation.
+
+## Teacher result-write authorization
+
+Teacher result writes currently run in one transaction:
 
 1. Validate the authenticated actor and role.
 2. Verify that the teacher owns the assignment and that it is active.
 3. Confirm the exact student enrollment, class, and academic year.
 4. Apply the enrollment status/date policy.
 5. Lock and check the term's `is_open` value.
-6. Write the mark.
+6. Upsert the teacher's result without allowing another teacher's stored result to be overwritten.
 7. Handle conflicts explicitly and rely on the existing composite foreign keys, uniqueness constraints, and mark-range checks as final database safeguards.
 
-The backend must enforce all permissions; frontend validation alone is never sufficient. Authentication, session behavior, first-administrator bootstrap, and mark-write workflows are later stages and are not implemented here.
+The backend enforces result write permissions; frontend validation is only a usability layer. Teacher-submitted result records live in `teacher_subject_results`; legacy `student_subject_marks` remain readable in previews and are not changed by this workflow.

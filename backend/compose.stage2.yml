@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: eagles-pg-stage2
+    environment:
+      POSTGRES_DB: eagles_progress_report_test
+      POSTGRES_USER: stage2_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/secrets/bootstrap_password
+    ports:
+      - "127.0.0.1:54329:5432"
+    secrets:
+      - bootstrap_password
+    volumes:
+      - stage2_postgres_data:/var/lib/postgresql/data
+      - type: bind
+        source: ${STAGE2_LOCAL_DIR:?Run initialize-stage2-local.ps1 first}/bootstrap.sql
+        target: /docker-entrypoint-initdb.d/10-stage2-bootstrap.sql
+        read_only: true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stage2_bootstrap -d eagles_progress_report_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+secrets:
+  bootstrap_password:
+    file: ${STAGE2_LOCAL_DIR:?Run initialize-stage2-local.ps1 first}/bootstrap-password
+
+volumes:
+  stage2_postgres_data:
+    name: eagles-stage2-pgdata

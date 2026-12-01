@@ -41,6 +41,9 @@ a { color: inherit; }
 .breadcrumb { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
 .breadcrumb strong { color: var(--ink); font-size: 14px; }
 .topbar-actions { display: flex; align-items: center; gap: 13px; }
+.admin-identity { display: grid; gap: 2px; min-width: 0; text-align: right; }
+.admin-identity strong { overflow: hidden; color: var(--ink); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.admin-identity small { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .demo-badge { display: inline-flex; align-items: center; gap: 6px; color: #7d5920; font-size: 10px; font-weight: 700; letter-spacing: .5px; }
 .demo-badge span { width: 7px; height: 7px; border-radius: 50%; background: #dba53e; }
 .content { width: min(1510px, 100%); min-height: calc(100vh - 106px); margin: 0 auto; padding: 30px clamp(18px, 3vw, 42px) 42px; outline: none; }
@@ -168,6 +171,7 @@ tbody tr:hover { background: #fbfcf9; }
 @media (max-width: 560px) {
     .topbar { min-height: 59px; padding-inline: 12px; }
     .topbar-actions { gap: 7px; }
+    .admin-identity small { display: none; }
     .demo-badge { font-size: 0; }
     .demo-badge span { width: 9px; height: 9px; }
     .topbar-actions .button { min-height: 32px; padding: 6px 8px; font-size: 10px; }

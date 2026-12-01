@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!backend/.env.example
 
 # Dependencies
 node_modules/
@@ -17,3 +18,12 @@ Thumbs.db
 # Editor settings
 .vscode/
 .idea/
+
+# Security - NEVER push these
+backend/certs/
+certs/
+*.crt
+*.key
+*.pem
+*.zip
+backend/backend-source.zip

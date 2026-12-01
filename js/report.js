@@ -1,268 +1,287 @@
 (() => {
-            const STORAGE_KEY = "eagles-progress-report-v1";
-            const CLASS_RECORDS_KEY = "eagles-class-results-v1";
-            const defaults = {
-                schoolName: "Eagles Rising High School",
-                reportType: "Mid-term results",
-                term: "Term 1",
-                academicYear: "2026 / 2027",
-                issueDate: new Date().toISOString().slice(0, 10),
-                studentName: "",
-                studentId: "",
-                className: "",
-                classPosition: "",
-                teacherComment: "",
-                teacherName: "",
-                headComment: "",
-                subjects: [
-                    { name: "English Language", mark: "", position: "", remark: "" },
-                    { name: "Mathematics", mark: "", position: "", remark: "" },
-                    { name: "Integrated Science", mark: "", position: "", remark: "" },
-                    { name: "Social Studies", mark: "", position: "", remark: "" },
-                    { name: "Creative Arts", mark: "", position: "", remark: "" },
-                    { name: "Physical Education", mark: "", position: "", remark: "" }
-                ]
-            };
-            const fields = [...document.querySelectorAll("[data-field]")];
-            const editor = document.getElementById("subjectEditor");
-            const saveState = document.getElementById("saveState");
-            let state = loadState();
-            let saveTimer;
-            let toastTimer;
+    "use strict";
 
-            function loadState() {
-                try {
-                    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-                    if (saved && typeof saved === "object") {
-                        return { ...defaults, ...saved, subjects: Array.isArray(saved.subjects) ? saved.subjects : defaults.subjects.map(subject => ({ ...subject })) };
-                    }
-                } catch (error) {
-                    console.warn("Could not load the saved report.", error);
-                }
-                return { ...defaults, subjects: defaults.subjects.map(subject => ({ ...subject })) };
+    const fields = [...document.querySelectorAll("[data-field]")];
+    const editor = document.getElementById("subjectEditor");
+    const saveState = document.getElementById("saveState");
+    const reportError = document.getElementById("reportError");
+    const studentSelect = document.getElementById("studentName");
+    const saveButton = document.getElementById("saveResults");
+    const state = {
+        schoolName: "Eagles Rising High School",
+        reportType: "Mid-term results",
+        issueDate: new Date().toISOString().slice(0, 10),
+        classPosition: "",
+        teacherComment: "",
+        teacherName: "",
+        headComment: ""
+    };
+    let teacher = null;
+    let students = [];
+    let selectedStudent = null;
+    let reportSubjects = [];
+    let activeYear = null;
+    let activeTerm = null;
+    let loadingReport = false;
+
+    function escapeHtml(value) {
+        return String(value ?? "").replace(/[&<>"']/g, character => ({
+            "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+        })[character]);
+    }
+
+    function gradeFor(mark) {
+        const score = Number(mark);
+        if (mark === "" || mark === null || mark === undefined || !Number.isFinite(score)) return "-";
+        if (score >= 85) return "A";
+        if (score >= 75) return "B";
+        if (score >= 65) return "C";
+        if (score >= 50) return "D";
+        return "F";
+    }
+
+    function formatDate(value) {
+        if (!value) return "-";
+        const date = new Date(`${value}T00:00:00`);
+        return Number.isNaN(date.getTime())
+            ? value
+            : date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    }
+
+    function markedSubjects(subjects) {
+        return subjects.filter(subject =>
+            subject.mark !== "" && subject.mark !== null && subject.mark !== undefined &&
+            Number.isFinite(Number(subject.mark))
+        );
+    }
+
+    function averageForSubjects(subjects) {
+        const marked = markedSubjects(subjects);
+        return marked.length
+            ? marked.reduce((total, subject) => total + Number(subject.mark), 0) / marked.length
+            : null;
+    }
+
+    function renderEditor() {
+        const editable = reportSubjects.filter(subject => subject.editable);
+        editor.innerHTML = "";
+        if (!editable.length) {
+            editor.innerHTML = `<p class="editor-help">No subjects are assigned to you for the active year and term.</p>`;
+        }
+        editable.forEach((subject, index) => {
+            const row = document.createElement("div");
+            row.className = "subject-edit-row";
+            row.innerHTML = `
+                <span class="primary-cell">${escapeHtml(subject.subjectName)}</span>
+                <input aria-label="${escapeHtml(subject.subjectName)} mark" data-subject="mark" data-id="${escapeHtml(subject.subjectId)}" type="number" min="0" max="100" step="1" value="${escapeHtml(subject.mark ?? "")}" placeholder="0-100">
+                <input aria-label="${escapeHtml(subject.subjectName)} position" data-subject="position" data-id="${escapeHtml(subject.subjectId)}" value="${escapeHtml(subject.position ?? "")}" placeholder="e.g. 3">
+                <input aria-label="${escapeHtml(subject.subjectName)} remark" data-subject="remark" data-id="${escapeHtml(subject.subjectId)}" value="${escapeHtml(subject.remark ?? "")}" placeholder="Optional">
+                <span aria-hidden="true">${index + 1}</span>`;
+            editor.appendChild(row);
+        });
+        document.getElementById("subjectCount").textContent =
+            `${editable.length} assigned ${editable.length === 1 ? "subject" : "subjects"}`;
+        saveButton.disabled = !selectedStudent || editable.length === 0;
+    }
+
+    function renderPreview() {
+        const setText = (id, value, fallback = "-") => {
+            document.getElementById(id).textContent = value || fallback;
+        };
+        const termLabel = activeTerm?.name || "Term not set";
+        const yearLabel = activeYear?.label || "Academic year not set";
+        setText("previewSchool", state.schoolName);
+        setText("previewPeriod", `${state.reportType || "School progress report"} / ${termLabel} / ${yearLabel}`);
+        setText("previewName", selectedStudent?.fullName, "Learner name");
+        setText("previewId", selectedStudent?.admissionNumber);
+        setText("previewClass", selectedStudent?.className);
+        setText("previewYear", yearLabel);
+        setText("previewPosition", state.classPosition);
+        setText("previewDate", formatDate(state.issueDate));
+        setText("previewOverallPosition", state.classPosition);
+        setText("previewTeacherComment", state.teacherComment);
+        setText("previewHeadComment", state.headComment);
+        setText("previewTeacherName", state.teacherName ? `Class teacher: ${state.teacherName}` : "Class teacher");
+        setText("previewIssueDate", state.issueDate ? `Issued ${formatDate(state.issueDate)}` : "");
+
+        const average = averageForSubjects(reportSubjects);
+        setText("previewAverage", average === null ? "" : `${average.toFixed(1)}%`);
+        setText("previewOverallGrade", average === null ? "" : gradeFor(average));
+        document.getElementById("status").value = average === null ? "" : average >= 50 ? "PASS" : "FAIL";
+        setText("previewStatus", average === null ? "" : average >= 50 ? "PASS" : "FAIL");
+
+        const tbody = document.getElementById("previewSubjects");
+        if (!reportSubjects.length) {
+            tbody.innerHTML = '<tr><td class="empty-row" colspan="5">No subject records are available for this learner.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = reportSubjects.map(subject => {
+            const grade = gradeFor(subject.mark);
+            const autoRemark = grade === "A" ? "Excellent" : grade === "B" ? "Very good" :
+                grade === "C" ? "Good" : grade === "D" ? "Average" : grade === "F" ? "Fail" : "-";
+            const mark = subject.mark === null || subject.mark === undefined || subject.mark === ""
+                ? "-"
+                : `${escapeHtml(subject.mark)}%`;
+            return `<tr>
+                <td>${escapeHtml(subject.subjectName || "-")}</td>
+                <td>${escapeHtml(subject.position || "-")}</td>
+                <td>${mark}</td>
+                <td><span class="grade-pill">${grade}</span></td>
+                <td>${escapeHtml(subject.remark || autoRemark)}</td>
+            </tr>`;
+        }).join("");
+    }
+
+    function setStudentFields(student) {
+        selectedStudent = student || null;
+        document.getElementById("studentId").value = student?.admissionNumber || "";
+        document.getElementById("className").value = student?.className || "";
+        state.classPosition = "";
+        document.getElementById("classPosition").value = "";
+        reportSubjects = [];
+        renderEditor();
+        renderPreview();
+    }
+
+    async function loadStudentReport(studentId) {
+        if (!studentId) {
+            setStudentFields(null);
+            saveState.textContent = "Choose a learner to load results.";
+            return;
+        }
+        const student = students.find(item => item.id === studentId);
+        if (!student) {
+            setStudentFields(null);
+            reportError.textContent = "Choose a learner from the current student list.";
+            return;
+        }
+        loadingReport = true;
+        saveButton.disabled = true;
+        reportError.textContent = "";
+        saveState.textContent = "Loading report…";
+        setStudentFields(student);
+        try {
+            const report = await window.EaglesAuth.teacherReport(student.id);
+            selectedStudent = report.student;
+            reportSubjects = report.subjects;
+            renderEditor();
+            renderPreview();
+            saveState.textContent = "Live results loaded";
+        } catch (error) {
+            reportError.textContent = error.message || "Learner report could not be loaded.";
+            saveState.textContent = "Report unavailable";
+        } finally {
+            loadingReport = false;
+            saveButton.disabled = !selectedStudent || !reportSubjects.some(subject => subject.editable);
+        }
+    }
+
+    async function initialize() {
+        try {
+            const { response, body } = await window.EaglesAuth.teacherMe();
+            if (response.status === 401 || response.status === 403) {
+                window.EaglesAuth.clearTeacher();
+                window.location.replace("login.html");
+                return;
             }
-
-            function escapeHtml(value) {
-                return String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+            if (!response.ok) throw new Error(body?.error || "Teacher session could not be verified.");
+            teacher = body.teacherProfile;
+            activeYear = body.academicYear;
+            activeTerm = body.term;
+            state.teacherName = teacher.name || "";
+            document.getElementById("term").value = activeTerm?.name || "Not set";
+            document.getElementById("academicYear").value = activeYear?.label || "Not set";
+            fields.forEach(field => {
+                field.value = state[field.dataset.field] ?? "";
+            });
+            students = await window.EaglesAuth.teacherStudents();
+            studentSelect.innerHTML = `<option value="">Select a learner</option>` +
+                students.map(student => `<option value="${escapeHtml(student.id)}">${escapeHtml(student.fullName)} · ${escapeHtml(student.admissionNumber)}</option>`).join("");
+            if (!activeYear || !activeTerm) {
+                reportError.textContent = "An active academic year and term must be set by an administrator before results can be entered.";
             }
+            saveState.textContent = `${students.length} current learners available`;
+            renderEditor();
+            renderPreview();
+        } catch (error) {
+            reportError.textContent = error.message || "Teacher workspace could not be loaded.";
+            saveState.textContent = "Workspace unavailable";
+            studentSelect.innerHTML = `<option value="">Learner list unavailable</option>`;
+            saveButton.disabled = true;
+        }
+    }
 
-            function gradeFor(mark) {
-                const score = Number(mark);
-                if (mark === "" || !Number.isFinite(score)) return "-";
-                if (score >= 85) return "A";
-                if (score >= 75) return "B";
-                if (score >= 65) return "C";
-                if (score >= 50) return "D";
-                return "F";
-            }
-
-            function formatDate(value) {
-                if (!value) return "-";
-                const date = new Date(`${value}T00:00:00`);
-                return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-            }
-
-            function averageForSubjects(subjects) {
-                const markedSubjects = subjects.filter(subject => subject.mark !== "" && Number.isFinite(Number(subject.mark)));
-                return markedSubjects.length
-                    ? markedSubjects.reduce((total, subject) => total + Number(subject.mark), 0) / markedSubjects.length
-                    : null;
-            }
-
-            function renderSubjects() {
-                editor.innerHTML = "";
-                state.subjects.forEach((subject, index) => {
-                    const row = document.createElement("div");
-                    row.className = "subject-edit-row";
-                    row.innerHTML = `
-                        <input aria-label="Subject ${index + 1} name" data-subject="name" data-index="${index}" value="${escapeHtml(subject.name)}" placeholder="Subject">
-                        <input aria-label="${escapeHtml(subject.name || `Subject ${index + 1}`)} mark" data-subject="mark" data-index="${index}" type="number" min="0" max="100" step="1" value="${escapeHtml(subject.mark)}" placeholder="0-100">
-                        <input aria-label="${escapeHtml(subject.name || `Subject ${index + 1}`)} position" data-subject="position" data-index="${index}" value="${escapeHtml(subject.position)}" placeholder="e.g. 3">
-                        <input aria-label="${escapeHtml(subject.name || `Subject ${index + 1}`)} remark" data-subject="remark" data-index="${index}" value="${escapeHtml(subject.remark)}" placeholder="Optional">
-                        <button class="remove-subject" type="button" data-remove="${index}" aria-label="Remove ${escapeHtml(subject.name || `subject ${index + 1}`)}" title="Remove subject">&times;</button>`;
-                    editor.appendChild(row);
-                });
-                document.getElementById("subjectCount").textContent = `${state.subjects.length} ${state.subjects.length === 1 ? "subject" : "subjects"}`;
-            }
-
-            function readFields() {
-                fields.forEach(field => { state[field.dataset.field] = field.value; });
-            }
-
-            function renderPreview() {
-                const text = (id, value, fallback = "-") => { document.getElementById(id).textContent = value || fallback; };
-                text("previewSchool", state.schoolName);
-                text("previewPeriod", `${state.reportType || "School progress report"} / ${state.term || "Term"} / ${state.academicYear || "Academic year"}`);
-                text("previewName", state.studentName, "Learner name");
-                text("previewId", state.studentId);
-                text("previewClass", state.className);
-                text("previewYear", state.academicYear);
-                text("previewPosition", state.classPosition);
-                text("previewDate", formatDate(state.issueDate));
-                text("previewOverallPosition", state.classPosition);
-                text("previewTeacherComment", state.teacherComment);
-                text("previewHeadComment", state.headComment);
-                text("previewTeacherName", state.teacherName ? `Class teacher: ${state.teacherName}` : "Class teacher: ____________________");
-                text("previewIssueDate", state.issueDate ? `Issued ${formatDate(state.issueDate)}` : "");
-
-                const average = averageForSubjects(state.subjects);
-                text("previewAverage", average === null ? "-" : `${average.toFixed(1)}%`);
-                text("previewOverallGrade", average === null ? "-" : gradeFor(average));
-                document.getElementById("status").value = average === null ? "" : average >= 50 ? "PASS" : "FAIL";
-                text("previewStatus", average === null ? "-" : average >= 50 ? "PASS" : "FAIL");
-
-                const tbody = document.getElementById("previewSubjects");
-                if (!state.subjects.length) {
-                    tbody.innerHTML = '<tr><td class="empty-row" colspan="5">Add subjects to show academic results.</td></tr>';
-                } else {
-                    tbody.innerHTML = state.subjects.map(subject => {
-                        const mark = subject.mark === "" ? "-" : `${escapeHtml(subject.mark)}%`;
-                        const grade = gradeFor(subject.mark);
-                        const autoRemark = grade === "A" ? "Excellent" : grade === "B" ? "Very good" : grade === "C" ? "Good" : grade === "D" ? "Average" : grade === "F" ? "Fail" : "-";
-                        return `<tr><td>${escapeHtml(subject.name || "-")}</td><td>${escapeHtml(subject.position || "-")}</td><td>${mark}</td><td><span class="grade-pill">${grade}</span></td><td>${escapeHtml(subject.remark || autoRemark)}</td></tr>`;
-                    }).join("");
-                }
-            }
-
-            function scheduleSave() {
-                saveState.textContent = "Saving...";
-                clearTimeout(saveTimer);
-                saveTimer = setTimeout(() => {
-                    try {
-                        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-                        saveState.textContent = "Saved on this device";
-                    } catch (error) {
-                        saveState.textContent = "Could not save";
-                        console.warn("Could not save the report.", error);
-                    }
-                }, 250);
-            }
-
-            function update() {
-                readFields();
+    fields.forEach(field => {
+        field.addEventListener("input", () => {
+            state[field.dataset.field] = field.value;
+            renderPreview();
+        });
+        if (field.tagName === "SELECT") {
+            field.addEventListener("change", () => {
+                state[field.dataset.field] = field.value;
                 renderPreview();
-                scheduleSave();
-            }
-
-            function showToast(message) {
-                const toast = document.getElementById("toast");
-                toast.textContent = message;
-                toast.classList.add("visible");
-                clearTimeout(toastTimer);
-                toastTimer = setTimeout(() => toast.classList.remove("visible"), 2400);
-            }
-
-            function syncForm() {
-                fields.forEach(field => { field.value = state[field.dataset.field] ?? ""; });
-                renderSubjects();
-                renderPreview();
-            }
-
-            fields.forEach(field => field.addEventListener("input", update));
-            fields.filter(field => field.tagName === "SELECT").forEach(field => field.addEventListener("change", update));
-
-            editor.addEventListener("input", event => {
-                const input = event.target.closest("[data-subject]");
-                if (!input) return;
-                const index = Number(input.dataset.index);
-                state.subjects[index][input.dataset.subject] = input.value;
-                renderPreview();
-                scheduleSave();
             });
+        }
+    });
+    studentSelect.addEventListener("change", () => loadStudentReport(studentSelect.value));
+    editor.addEventListener("input", event => {
+        const input = event.target.closest("[data-subject]");
+        if (!input) return;
+        const subject = reportSubjects.find(item => item.subjectId === input.dataset.id);
+        if (!subject?.editable) return;
+        subject[input.dataset.subject] = input.value;
+        renderPreview();
+    });
 
-            editor.addEventListener("click", event => {
-                const button = event.target.closest("[data-remove]");
-                if (!button) return;
-                state.subjects.splice(Number(button.dataset.remove), 1);
-                renderSubjects();
-                renderPreview();
-                scheduleSave();
-            });
+    saveButton.addEventListener("click", async () => {
+        if (!selectedStudent || loadingReport) return;
+        const results = reportSubjects
+            .filter(subject => subject.editable && subject.mark !== "" && subject.mark !== null && subject.mark !== undefined)
+            .map(subject => ({
+                subjectId: subject.subjectId,
+                mark: Number(subject.mark),
+                position: subject.position || "",
+                remark: subject.remark || ""
+            }));
+        if (!results.length) {
+            reportError.textContent = "Enter a mark for at least one assigned subject before saving.";
+            return;
+        }
+        if (results.some(result => !Number.isFinite(result.mark) || result.mark < 0 || result.mark > 100)) {
+            reportError.textContent = "Marks must be numbers from 0 to 100.";
+            return;
+        }
+        saveButton.disabled = true;
+        reportError.textContent = "";
+        saveState.textContent = "Saving results…";
+        try {
+            await window.EaglesAuth.saveTeacherResults(selectedStudent.id, results);
+            await loadStudentReport(selectedStudent.id);
+            saveState.textContent = "Results saved";
+        } catch (error) {
+            reportError.textContent = error.message || "Results could not be saved.";
+            saveState.textContent = "Save failed";
+        } finally {
+            saveButton.disabled = !selectedStudent || !reportSubjects.some(subject => subject.editable);
+        }
+    });
 
-            document.getElementById("addSubject").addEventListener("click", () => {
-                state.subjects.push({ name: "", mark: "", position: "", remark: "" });
-                renderSubjects();
-                renderPreview();
-                scheduleSave();
-                editor.querySelector(".subject-edit-row:last-child input").focus();
-            });
+    document.getElementById("printButton").addEventListener("click", () => window.print());
 
-            document.getElementById("printButton").addEventListener("click", () => window.print());
+    const reportSidebar = document.getElementById("reportSidebar");
+    const menuButton = document.getElementById("menuButton");
+    const sidebarScrim = document.getElementById("sidebarScrim");
+    function setMenuOpen(open) {
+        reportSidebar.classList.toggle("open", open);
+        menuButton.setAttribute("aria-expanded", String(open));
+        menuButton.setAttribute("aria-label", open ? "Close navigation" : "Open navigation");
+        sidebarScrim.hidden = !open;
+    }
+    menuButton.addEventListener("click", () => setMenuOpen(menuButton.getAttribute("aria-expanded") !== "true"));
+    sidebarScrim.addEventListener("click", () => setMenuOpen(false));
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape") setMenuOpen(false);
+    });
 
-            document.getElementById("resetButton").addEventListener("click", () => {
-                if (!window.confirm("Start a fresh report? This will clear the saved report on this device.")) return;
-                state = { ...defaults, subjects: defaults.subjects.map(subject => ({ ...subject })) };
-                localStorage.removeItem(STORAGE_KEY);
-                syncForm();
-                saveState.textContent = "New report started";
-                showToast("New report ready");
-            });
-
-            document.getElementById("saveClassRecord").addEventListener("click", () => {
-                readFields();
-                const studentName = state.studentName.trim();
-                const className = state.className.trim();
-                const subjects = state.subjects
-                    .filter(subject => subject.mark !== "")
-                    .map(subject => ({ name: subject.name.trim(), mark: Number(subject.mark) }));
-
-                if (!studentName || !className) {
-                    showToast("Enter the learner's name and class first");
-                    return;
-                }
-                if (!subjects.length || subjects.some(subject => !subject.name || !Number.isFinite(subject.mark) || subject.mark < 0 || subject.mark > 100)) {
-                    showToast("Enter a valid 0-100 score and subject for each result");
-                    return;
-                }
-
-                const term = state.term.trim();
-                const academicYear = state.academicYear.trim();
-                const identity = (state.studentId.trim() || studentName).toLocaleLowerCase();
-                const record = {
-                    key: JSON.stringify([className, term, academicYear, identity].map(value => value.toLocaleLowerCase())),
-                    studentName,
-                    studentId: state.studentId.trim(),
-                    className,
-                    term,
-                    academicYear,
-                    schoolName: state.schoolName.trim(),
-                    subjects,
-                    updatedAt: new Date().toISOString()
-                };
-
-                try {
-                    const savedRecords = JSON.parse(localStorage.getItem(CLASS_RECORDS_KEY) || "[]");
-                    if (!Array.isArray(savedRecords)) throw new Error("Class results data is not a list.");
-                    const recordIndex = savedRecords.findIndex(saved => saved && saved.key === record.key);
-                    if (recordIndex >= 0) savedRecords[recordIndex] = record;
-                    else savedRecords.push(record);
-                    localStorage.setItem(CLASS_RECORDS_KEY, JSON.stringify(savedRecords));
-                    scheduleSave();
-                    showToast(recordIndex >= 0 ? "Learner's class results updated" : "Learner added to class analysis");
-                } catch (error) {
-                    console.warn("Could not save class results.", error);
-                    showToast("Could not save class results on this device");
-                }
-            });
-
-            const reportSidebar = document.getElementById("reportSidebar");
-            const menuButton = document.getElementById("menuButton");
-            const sidebarScrim = document.getElementById("sidebarScrim");
-
-            function setMenuOpen(open) {
-                reportSidebar.classList.toggle("open", open);
-                menuButton.setAttribute("aria-expanded", String(open));
-                menuButton.setAttribute("aria-label", open ? "Close navigation" : "Open navigation");
-                sidebarScrim.hidden = !open;
-            }
-
-            menuButton.addEventListener("click", () => {
-                setMenuOpen(menuButton.getAttribute("aria-expanded") !== "true");
-            });
-            sidebarScrim.addEventListener("click", () => setMenuOpen(false));
-            document.addEventListener("keydown", event => {
-                if (event.key === "Escape") setMenuOpen(false);
-            });
-
-            syncForm();
-        })();
+    initialize();
+})();

@@ -2,23 +2,24 @@
 
 ## 1. Purpose and Executive Summary
 
-This repository is a frontend demonstration for an Eagles Rising High School progress-reporting system, accompanied by a backend foundation for future authentication and academic records.
+This repository is a frontend demonstration for an Eagles Rising High School progress-reporting system, accompanied by a PostgreSQL-backed API foundation and administrator authentication.
 
-The frontend is functional as a standalone browser application:
+The administrator dashboard now reads its authenticated account and overview statistics from the API; its charts and management records remain browser demonstrations. Other frontend pages remain standalone demonstrations:
 
 - An administrator dashboard manages demonstration records in browser storage.
 - A teacher dashboard displays demonstration assignments, enrollments, and marks.
 - A report editor creates a print-ready learner report and can save learner results to browser storage.
 - A class analysis page reads those saved results and produces charts and tables.
 
-The backend is not yet the system of record for any frontend page. It provides configuration, CORS, a health endpoint, PostgreSQL connection setup, and database migrations. It does not expose routes for login, teachers, students, classes, subjects, marks, reports, or analysis.
+The backend is the source for administrator login/session identity and overview statistics. It also provides configuration, CORS, a health endpoint, PostgreSQL connection setup, and database migrations. It does not yet expose CRUD routes for teachers, students, classes, subjects, marks, reports, or analysis.
 
 This means the present system must be understood as two separately implemented halves:
 
-1. **Browser demo:** rich user interface, local state, calculations, and local reports.
-2. **Backend foundation:** secure database/configuration patterns and an approved relational model waiting for application routes and authentication.
+1. **Mixed administrator dashboard:** authenticated backend identity/statistics alongside browser-only demo records and calculations.
+2. **Other browser demos:** local state, calculations, and local reports.
+3. **Backend foundation:** secure database/configuration patterns and a relational model awaiting the remaining application routes.
 
-The most important next step is not to add more frontend features. It is to define and implement API contracts, authentication, authorization, server-side validation, and PostgreSQL-backed mutations, then migrate the frontend to consume those APIs.
+The next step is to define and implement the remaining API contracts and PostgreSQL-backed reads/mutations, then replace the demo data across the frontend.
 
 ## 2. Repository Map
 
@@ -37,11 +38,13 @@ There is no `index.html` in the current worktree. Entry pages must be opened or 
 
 | Surface | File | Responsibility |
 |---|---|---|
-| Express assembly | `backend/src/app.js` | Security headers, origin checks, CORS, JSON parsing, health route, and error handlers |
+| Express assembly | `backend/src/app.js` | Security headers, origin checks, credentialed CORS, JSON parsing, and API routes |
 | Process startup | `backend/src/server.js` | Port listening and graceful database-pool shutdown |
 | Environment | `backend/src/config/env.js` | Development defaults and strict environment validation |
 | PostgreSQL pool | `backend/src/config/database.js` | Verified-TLS pool and bounded connection/query settings |
 | Health route | `backend/src/routes/health.js` | Application health and optional `SELECT 1` database check |
+| Administrator auth route | `backend/src/routes/auth.js` | Login, logout, and authenticated `/api/auth/me` identity |
+| Administrator data route | `backend/src/routes/admin.js` | Authenticated live dashboard statistics |
 | Validation middleware | `backend/src/middleware/request-validation.js` | Zod-safe parsing and 400 responses |
 | Error middleware | `backend/src/middleware/error-handler.js` | 404 and generic/error JSON responses |
 | Migration runner | `backend/scripts/migrate.js` | Transactional advisory-lock migration, ordered SQL files, and migration ledger |
@@ -131,7 +134,13 @@ The administrator script contains views for:
 - audit logs;
 - system settings.
 
-The dashboard calculates most derived values locally:
+### Current dashboard data status
+
+- **Live from backend:** administrator name/email in the header via `GET /api/auth/me`; all eight overview stat cards (student/teacher/class/subject counts, active academic year/open term, and report completion/pending counts) via `GET /api/admin/dashboard/stats`.
+- **Still demo:** the four overview chart/activity panels (student population, grade distribution, class performance, and report completion/recent activity). They are calculated from the browser seed/localStorage.
+- **Still demo tables and records:** teachers, students, classes, subjects, years/terms, teacher assignments, marks/results, performance analysis, report completion, audit logs, and system settings. Their editable data remains in administrator localStorage, not the backend. The grading-scale settings table is static UI data.
+
+The dashboard still calculates its demo-derived values locally:
 
 - active counts;
 - period averages;
@@ -152,7 +161,8 @@ The dashboard calculates most derived values locally:
 
 ### Current limitations
 
-- No authentication or authorization; every browser user can manipulate every record.
+- The administrator dashboard validates its session with the backend, but its demo CRUD records are not persisted to or authorized by the backend.
+- Teacher/report/analysis pages do not consume authenticated backend data.
 - Data is browser-local and not authoritative.
 - Audit entries can be edited or removed by browser storage tools.
 - Multiple tabs can overwrite the administrator object because there is no external synchronization or conflict strategy.

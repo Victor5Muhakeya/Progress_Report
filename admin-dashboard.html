@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#193b34">
+    <meta name="eagles-api-base" content="">
     <title>Administration | Eagles Rising High School</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,7 +15,7 @@
     <div class="app-shell">
         <aside class="sidebar" id="sidebar">
             <a class="brand" href="admin-dashboard.html">
-                <img src="images.jpg" alt="" class="brand-logo">
+                <img src="asserts/images/images.jpg" alt="" class="brand-logo">
                 <span><strong>Eagles Rising</strong><small>School administration</small></span>
             </a>
             <div class="sidebar-label">Workspace</div>
@@ -41,10 +42,10 @@
             <header class="topbar">
                 <button class="icon-button menu-button" id="menuButton" aria-label="Toggle navigation" aria-expanded="false">☰</button>
                 <div class="breadcrumb"><span>Administration</span><strong id="viewCrumb">Dashboard overview</strong></div>
-                <div class="topbar-actions"><span class="demo-badge"><span></span> DEMO DATA</span><button class="button button-outline" id="resetDemoButton">Reset demo data</button></div>
+                <div class="topbar-actions"><span class="admin-identity"><strong id="adminName">Administrator</strong><small id="adminEmail"></small></span><span class="demo-badge"><span></span> DEMO RECORDS</span><button class="button button-outline" id="resetDemoButton">Reset demo data</button><button class="button button-outline" id="logoutButton">Logout</button></div>
             </header>
             <main class="content" id="content" tabindex="-1"></main>
-            <footer class="page-footer">Eagles Rising High School · Administrator workspace <span>Frontend demonstration — not connected to authentication or the school database.</span></footer>
+            <footer class="page-footer">Eagles Rising High School · Administrator workspace <span>Account, academic years, terms, subjects, students, teachers, and overview statistics are provided by the API; remaining records are demonstrations.</span></footer>
         </div>
     </div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -57,6 +58,7 @@
         </form>
         <div class="subject-picker-popover" id="subjectPickerPopover" popover="manual" role="group" aria-label="Select subjects"></div>
     </dialog>
+    <script src="js/auth-client.js" defer></script>
     <script src="js/admin-data.js" defer></script>
     <script src="js/admin-dashboard.js" defer></script>
 </body>
