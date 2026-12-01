@@ -36,7 +36,11 @@ test("environment parser supplies development defaults and accepts a valid devel
         nodeEnv: "development",
         port: 3000,
         databaseUrl: undefined,
-        frontendOrigins: ["http://localhost:5501", "http://127.0.0.1:5501"]
+        frontendOrigins: ["http://localhost:5501", "http://127.0.0.1:5501", "http://[::1]:5501"],
+        supabaseUrl: undefined,
+        supabaseAnonKey: undefined,
+        supabaseServiceRoleKey: undefined,
+        supabaseAuthRedirectUrl: undefined
     });
 
     assert.deepEqual(parseEnv({
@@ -48,7 +52,36 @@ test("environment parser supplies development defaults and accepts a valid devel
         nodeEnv: "development",
         port: 3010,
         databaseUrl: "postgres://user:pass@localhost:5432/reports",
-        frontendOrigins: ["http://localhost:5501"]
+        frontendOrigins: ["http://localhost:5501"],
+        supabaseUrl: undefined,
+        supabaseAnonKey: undefined,
+        supabaseServiceRoleKey: undefined,
+        supabaseAuthRedirectUrl: undefined
+    });
+
+    test("Supabase Auth configuration requires a paired origin and anonymous key", () => {
+        assert.deepEqual(parseEnv({
+            SUPABASE_URL: "https://eagles.example.test",
+            SUPABASE_ANON_KEY: "public-anon-key"
+        }).supabaseUrl, "https://eagles.example.test");
+        assert.throws(() => parseEnv({ SUPABASE_URL: "https://eagles.example.test" }), /SUPABASE_URL and SUPABASE_ANON_KEY/);
+        assert.throws(() => parseEnv({
+            SUPABASE_URL: "http://eagles.example.test",
+            SUPABASE_ANON_KEY: "public-anon-key"
+        }), /SUPABASE_URL/);
+        const configured = parseEnv({
+            SUPABASE_URL: "https://eagles.example.test",
+            SUPABASE_ANON_KEY: "public-anon-key",
+            SUPABASE_SERVICE_ROLE_KEY: "server-secret",
+            SUPABASE_AUTH_REDIRECT_URL: "https://eagles.example.test/login.html"
+        });
+        assert.equal(configured.supabaseServiceRoleKey, "server-secret");
+        assert.equal(configured.supabaseAuthRedirectUrl, "https://eagles.example.test/login.html");
+        assert.throws(() => parseEnv({
+            SUPABASE_URL: "https://eagles.example.test",
+            SUPABASE_ANON_KEY: "public-anon-key",
+            SUPABASE_AUTH_REDIRECT_URL: "javascript:alert(1)"
+        }), /SUPABASE_AUTH_REDIRECT_URL/);
     });
 });
 
@@ -148,8 +181,10 @@ test("environment and pool configuration reject URL SSL parameters without expos
 });
 
 test("pool configuration requires verified TLS and bounded connection and query settings", () => {
-    const poolConfig = buildPoolConfig(validDatabaseUrl);
-    assert.deepEqual(poolConfig.ssl, { rejectUnauthorized: true });
+    const certificate = "-----BEGIN CERTIFICATE-----\nunit-test-certificate\n-----END CERTIFICATE-----\n";
+    const poolConfig = buildPoolConfig(validDatabaseUrl, "test/test-ca.crt");
+    assert.equal(poolConfig.ssl.ca, certificate);
+    assert.equal(poolConfig.ssl.rejectUnauthorized, true);
     assert.equal(poolConfig.max, 10);
     assert.equal(poolConfig.connectionTimeoutMillis, 5000);
     assert.equal(poolConfig.idleTimeoutMillis, 30000);
@@ -172,7 +207,7 @@ test("CORS allows exact configured origins and originless requests, but rejects 
         });
         assert.equal(allowed.status, 200);
         assert.equal(allowed.headers.get("access-control-allow-origin"), frontendOrigin);
-        assert.equal(allowed.headers.get("access-control-allow-credentials"), null);
+        assert.equal(allowed.headers.get("access-control-allow-credentials"), "true");
 
         const originless = await fetch(`${baseUrl}/api/health`);
         assert.equal(originless.status, 200);
@@ -289,29 +324,62 @@ test("PostgreSQL integration placeholder is unconditionally skipped and has no c
     assert.doesNotMatch(integrationTest, /\b(?:client|pool)\.query\s*\(/);
 });
 
-test("integration safety and advisory-lock documentation matches the migration runner", async () => {
-    const [integrationTest, readme, migrationRunner] = await Promise.all([
+test("Stage 2 integration safety, marker verification, and lock contract are documented", async () => {
+    const [integrationTest, stage2IntegrationTest, policyHelper, readme, migrationRunner, compose, initializer] = await Promise.all([
         readFile(new URL("./stage1-postgres.integration.mjs", import.meta.url), "utf8"),
+        readFile(new URL("./stage2-postgres.integration.test.js", import.meta.url), "utf8"),
+        readFile(new URL("./support/local-postgres-policy.js", import.meta.url), "utf8"),
         readFile(new URL("../README.md", import.meta.url), "utf8"),
-        readFile(new URL("../scripts/migrate.js", import.meta.url), "utf8")
+        readFile(new URL("../src/db/migration-runner.js", import.meta.url), "utf8"),
+        readFile(new URL("../compose.stage2.yml", import.meta.url), "utf8"),
+        readFile(new URL("../scripts/initialize-stage2-local.ps1", import.meta.url), "utf8")
     ]);
 
     assert.match(readme, /unconditionally disabled/i);
-    assert.match(readme, /always skips it/i);
-    assert.match(readme, /No environment variable or opt-in flag can activate it/i);
-    assert.match(readme, /contains no PostgreSQL connection mechanism/i);
-    assert.match(readme, /separately provisioned disposable local PostgreSQL environment/i);
-    assert.match(readme, /server and database identity can be independently verified/i);
-    assert.match(readme, /restricted test role/i);
-    assert.match(readme, /isolated schema/i);
-    assert.match(readme, /cleanup limited strictly to resources created by the test/i);
-    assert.match(readme, /Arbitrary external database URLs, including Supabase URLs, must never be accepted/i);
+    assert.match(readme, /always skips when discovered/i);
+    assert.match(readme, /Stage 1 placeholder.*remains unconditionally disabled/i);
+    assert.match(readme, /has no connection path/i);
+    assert.match(readme, /do not set these values or run this command without that authorization/i);
+    assert.match(readme, /unique database identity marker/i);
+    assert.match(readme, /Migration-created schema objects and the `schema_migrations` ledger are persistent setup/i);
+    assert.match(readme, /Test fixtures use transactions and are rolled back/i);
+    assert.match(readme, /harness rejects.*arbitrary external database URLs, including Supabase URLs/i);
     assert.match(integrationTest, /restricted test role/i);
-    assert.match(integrationTest, /isolated schema/i);
-    assert.match(integrationTest, /cleanup limited strictly to[\s\S]*resources created by the test/i);
-    assert.match(integrationTest, /migration ordering,[\s\S]*migration[\s\S]*ledger behavior,[\s\S]*transactional rollback,[\s\S]*advisory-lock concurrency,[\s\S]*approved database constraints/i);
-    assert.match(integrationTest, /lock ID 74291863/i);
-    assert.match(integrationTest, /SELECT pg_advisory_xact_lock\(\$1\)/);
+    assert.match(stage2IntegrationTest, /STAGE2_POSTGRES_INTEGRATION/);
+    assert.match(stage2IntegrationTest, /assertStage2DockerPortBinding/);
+    assert.match(stage2IntegrationTest, /verifyConnectedStage2Identity/);
+    assert.match(stage2IntegrationTest, /withRollbackTransaction/);
+    assert.match(stage2IntegrationTest, /pg_advisory_xact_lock/);
+    assert.doesNotMatch(stage2IntegrationTest, /\b(?:DROP SCHEMA|TRUNCATE|DELETE FROM)\b/i);
+    assert.match(policyHelper, /current_setting\('server_version_num'\)/);
+    assert.match(policyHelper, /identity\.identity_marker !== identityMarker/);
+    assert.match(policyHelper, /LOCALAPPDATA/);
+    assert.match(compose, /127\.0\.0\.1:54329:5432/);
+    assert.match(compose, /name: eagles-stage2-pgdata/);
+    assert.doesNotMatch(compose, /POSTGRES_PASSWORD\s*:/);
+    assert.doesNotMatch(compose, /(?:down\s+-v|volume\s+rm|system\s+prune|volume\s+prune)/i);
+    assert.match(initializer, /\[System\.Guid\]::NewGuid\(\)/);
+    assert.match(initializer, /database-identity/);
+    assert.match(initializer, /SetAccessRuleProtection\(\$true, \$false\)/);
+    assert.match(initializer, /GRANT SELECT, INSERT ON TABLES TO eagles_app_test/);
+    assert.match(initializer, /GRANT USAGE ON SCHEMA eagles_stage2 TO eagles_app_test/);
+    assert.match(initializer, /CREATE ROLE eagles_provisioning_test\s+LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT/);
+    assert.match(initializer, /CREATE DATABASE eagles_progress_report_provisioning_test/);
+    assert.match(initializer, /CREATE SCHEMA eagles_provisioning AUTHORIZATION eagles_migration_test/);
+    assert.match(initializer, /administrator-provisioning-integration/);
+    assert.match(initializer, /REVOKE CREATE ON DATABASE eagles_progress_report_provisioning_test FROM PUBLIC/);
+    assert.match(initializer, /GRANT CONNECT ON DATABASE eagles_progress_report_test\s+TO eagles_migration_test, eagles_app_test, eagles_provisioning_test/);
+    assert.match(initializer, /GRANT USAGE ON SCHEMA eagles_stage2 TO eagles_provisioning_test/);
+    assert.match(initializer, /eagles_provisioning_test\.password/);
+    assert.doesNotMatch(initializer, /GRANT\s+INSERT[^\r\n]*eagles_provisioning_test/i);
+    assert.match(initializer, /STAGE2_LOCAL_DIR must not point inside the project workspace/);
+    assert.match(initializer, /REVOKE TEMPORARY ON DATABASE eagles_progress_report_test FROM PUBLIC/);
+    assert.match(initializer, /ALTER ROLE eagles_migration_test IN DATABASE eagles_progress_report_test\s+SET search_path TO eagles_stage2, pg_catalog/);
+    assert.match(initializer, /ALTER ROLE eagles_app_test IN DATABASE eagles_progress_report_test\s+SET search_path TO eagles_stage2, pg_catalog/);
+    assert.match(initializer, /Test-Stage2DockerResource -DockerArguments @\("container", "inspect", "eagles-pg-stage2"\)/);
+    assert.match(initializer, /Test-Stage2DockerResource -DockerArguments @\("volume", "inspect", "eagles-stage2-pgdata"\)/);
+    assert.doesNotMatch(initializer, /docker compose.*\sup\b/i);
+    assert.match(initializer, /No database, role, schema, volume, or container was created or started/);
     assert.match(migrationRunner, /const lockId = 74291863;/);
 
     const beginIndex = migrationRunner.indexOf('client.query("BEGIN")');

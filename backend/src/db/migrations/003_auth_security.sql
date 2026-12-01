@@ -26,8 +26,33 @@ CREATE TABLE auth_login_rate_limits (
 CREATE INDEX auth_login_rate_limits_expires_idx
     ON auth_login_rate_limits (expires_at);
 
+-- Migration 003 is the authoritative authentication gate. It must run only
+-- after the private bootstrap process has created the single usable admin.
 DO $$
+DECLARE
+    administrator_count bigint;
 BEGIN
+    SELECT count(*)
+    INTO administrator_count
+    FROM users
+    WHERE role = 'admin';
+
+    IF administrator_count <> 1 THEN
+        RAISE EXCEPTION
+            'Migration 003 requires exactly one administrator; found %.',
+            administrator_count;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM users
+        WHERE role = 'admin'
+          AND NOT is_active
+    ) THEN
+        RAISE EXCEPTION
+            'Migration 003 requires the administrator to be active.';
+    END IF;
+
     IF EXISTS (
         SELECT 1
         FROM users
@@ -35,7 +60,17 @@ BEGIN
           AND (password_hash IS NULL OR btrim(password_hash) = '')
     ) THEN
         RAISE EXCEPTION
-            'Migration 003 cannot require administrator password hashes: an existing administrator has no usable password hash. Review and provision the account explicitly, then retry.';
+            'Migration 003 requires a non-empty administrator password hash.';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM users
+        WHERE role = 'admin'
+          AND password_hash !~ '^\$argon2id\$v=19\$m=[0-9]+,t=[0-9]+,p=[0-9]+\$[^$]+\$[^$]+$'
+    ) THEN
+        RAISE EXCEPTION
+            'Migration 003 requires the administrator password hash to use the Argon2id PHC format.';
     END IF;
 END
 $$;
@@ -45,4 +80,11 @@ ALTER TABLE users
         CHECK (
             role <> 'admin'
             OR (password_hash IS NOT NULL AND btrim(password_hash) <> '')
+        );
+
+ALTER TABLE users
+    ADD CONSTRAINT users_admin_password_hash_format_ck
+        CHECK (
+            role <> 'admin'
+            OR password_hash ~ '^\$argon2id\$v=19\$m=[0-9]+,t=[0-9]+,p=[0-9]+\$[^$]+\$[^$]+$'
         );

@@ -1,5 +1,32 @@
 (() => {
-    const data = window.AdminData.data;
+    document.body.inert = true;
+    let overviewStats = null;
+    let overviewStatsError = null;
+    if (window.EaglesAuth) {
+        window.EaglesAuth.me().then(({ response, body }) => {
+            if (!response.ok || body?.user?.role !== "admin") {
+                window.EaglesAuth.clear();
+                window.location.replace("login.html");
+                return;
+            }
+            const user = body.user;
+            document.getElementById("adminName").textContent = user.name || user.email;
+            document.getElementById("adminEmail").textContent = user.email;
+            document.body.inert = false;
+            window.EaglesAuth.dashboardStats().then(stats => {
+                overviewStats = stats;
+                if (activeView === "overview") render();
+            }).catch(error => {
+                overviewStatsError = error;
+                if (activeView === "overview") render();
+            });
+        }).catch(() => {
+            window.EaglesAuth.clear();
+            window.location.replace("login.html");
+        });
+    }
+
+    const data = window.AdminData?.data;
     const content = document.getElementById("content");
     const dialog = document.getElementById("recordDialog");
     const form = document.getElementById("recordForm");
@@ -8,18 +35,33 @@
     const toast = document.getElementById("toast");
     const COLORS = ["#43815d", "#7ba66c", "#d5b44f", "#d78a4d", "#b95248"];
     let activeView = "overview";
+    let academicYears = [];
+    let academicTerms = [];
+    let academicCalendarLoaded = false;
+    let academicCalendarLoading = false;
+    let academicCalendarError = null;
+    let realTeachers = [];
+    let teacherSubjects = [];
+    let teacherRecordsLoaded = false;
+    let teacherRecordsLoading = false;
+    let teacherRecordsError = null;
+    let studentRecords = [];
+    let studentClasses = [];
+    let studentRecordsLoaded = false;
+    let studentRecordsLoading = false;
+    let studentRecordsError = null;
     let toastTimer;
     let editing = null;
     let repositionSubjectPicker = null;
     let currentFilters = {};
 
     const views = {
-        overview: { title: "Dashboard overview", description: "A live snapshot of this demonstration school's records and reporting progress." },
-        teachers: { title: "Teachers management", description: "Manage staff profiles and account status. Teacher invitations and authentication are not enabled in this frontend demo." },
-        students: { title: "Students management", description: "Maintain learner profiles, current class placements, and promotion history." },
+        overview: { title: "Dashboard overview", description: "A live snapshot of school statistics with demonstration charts and records." },
+        teachers: { title: "Teachers management", description: "Create staff profiles, assign subjects for the active term, and send Supabase email invitations." },
+        students: { title: "Students management", description: "Manage learner profiles and their single current class assignment." },
         classes: { title: "Classes management", description: "Organize active classes by form and academic year." },
         subjects: { title: "Subjects management", description: "Maintain the subject catalogue and the forms in which subjects are offered." },
-        years: { title: "Academic years & terms", description: "Manage the academic calendar. Closed terms are read-only for marks in this demo." },
+        years: { title: "Academic years & terms", description: "Manage academic years and reporting terms stored in the school database." },
         assignments: { title: "Teacher assignments", description: "Assign active teachers to a class, subject, and academic year." },
         marks: { title: "Marks & results", description: "Review and maintain school-wide marks. Grades use the school's A–F grading scale." },
         performance: { title: "Performance analysis", description: "Explore averages and grade distribution using the available demonstration marks." },
@@ -160,7 +202,6 @@
         const marks = recordsForPeriod();
         const completion = completionRows(data.settings.defaultYearId, data.settings.defaultTermId);
         const done = completion.filter(item => item.complete).length;
-        const year = byId(data.years, data.settings.defaultYearId);
         const term = termById(data.settings.defaultTermId);
         const counts = Object.fromEntries(["A", "B", "C", "D", "F"].map(grade => [grade, marks.filter(mark => gradeFor(Number(mark.mark)) === grade).length]));
         const formAverages = data.classes.map(group => {
@@ -179,25 +220,30 @@
             const count = yearStudents.filter(student => ids.some(id => hasStudentPlacement(student, id, data.settings.defaultYearId))).length;
             return { label: `Form ${number}`, value: count / Math.max(1, yearStudents.length) * 100 };
         });
+        const stats = overviewStats;
+        const unavailableNote = overviewStatsError
+            ? "Live statistics could not be loaded"
+            : "Loading live statistics…";
+        const statsNote = overviewStats ? "From the school database" : unavailableNote;
         content.innerHTML = `${heading("overview")}
-            <div class="demo-notice"><strong>Demonstration workspace:</strong> These sample records are stored in this browser only. They are not real school records and do not provide authentication, access control, or authoritative audit history.</div>
+            <div class="demo-notice"><strong>Live account and statistics:</strong> Dashboard statistics, academic years, terms, subjects, students, and teacher records use the school API. The charts and remaining management tables are demonstration records.${overviewStatsError ? ` Statistics error: ${esc(overviewStatsError.message)}` : ""}</div>
             <section class="stats-grid" aria-label="School statistics">
-                ${statCard("Total students", data.students.length, "Across active and historical classes", "♧")}
-                ${statCard("Active teachers", data.teachers.filter(item => item.active).length, `${data.teachers.length} teacher profiles`, "♙")}
-                ${statCard("Active classes", data.classes.filter(item => item.active).length, "Configured classes", "▤")}
-                ${statCard("Active subjects", data.subjects.filter(item => item.active).length, "Subjects in catalogue", "▧")}
-                ${statCard("Academic year", year?.label || "Not set", "Selected reporting year", "◷")}
-                ${statCard("Reporting term", term?.name || "Not set", term?.open ? "Open for mark entry" : "Closed for mark entry", "◷")}
-                ${statCard("Reports complete", done, `${completePercent}% of assigned subjects`, "✓")}
-                ${statCard("Reports pending", completion.length - done, "Based on current selected year and term", "…")}
+                ${statCard("Total students", stats?.totalStudents ?? "—", statsNote, "♧")}
+                ${statCard("Active teachers", stats?.activeTeachers ?? "—", statsNote, "♙")}
+                ${statCard("Active classes", stats?.activeClasses ?? "—", statsNote, "▤")}
+                ${statCard("Active subjects", stats?.activeSubjects ?? "—", statsNote, "▧")}
+                ${statCard("Active year", stats?.academicYear || "No active year", statsNote, "◷")}
+                ${statCard("Active term", stats?.reportingTerm || "No active term", stats?.reportingTerm ? "Open for mark entry" : statsNote, "◷")}
+                ${statCard("Reports complete", stats?.reportsComplete ?? "—", statsNote, "✓")}
+                ${statCard("Reports pending", stats?.reportsPending ?? "—", statsNote, "…")}
             </section>
             <div class="dashboard-grid">
-                ${panel("Student population by form", "Learners in the selected academic year", svgBars(formPopulation, { label: "Student population by form" }))}
-                ${panel("Grade distribution", `${marks.length} available marks · ${term?.name || "No term"}`, donutChart(counts))}
+                ${panel("Demo: student population by form", "Sample learners in the selected academic year", svgBars(formPopulation, { label: "Student population by form" }))}
+                ${panel("Demo: grade distribution", `${marks.length} sample marks · ${term?.name || "No term"}`, donutChart(counts))}
             </div>
             <div class="dashboard-grid">
-                ${panel("Class performance comparison", "Average marks for the selected reporting period", svgBars(formAverages, { label: "Class performance" }))}
-                ${panel("Report completion", `${done} of ${completion.length} assignment/term combinations complete`,
+                ${panel("Demo: class performance comparison", "Sample marks for the selected reporting period", svgBars(formAverages, { label: "Class performance" }))}
+                ${panel("Demo: report completion", `${done} of ${completion.length} sample assignment/term combinations complete`,
                     `<div class="progress-track"><span style="width:${completePercent}%"></span></div><div class="progress-value">${completePercent}% complete</div><div class="section-heading"><h2>Recent activity</h2></div><div class="activity-list">${activities}</div>`)}
             </div>`;
     }
@@ -298,8 +344,7 @@
                 { key: "dateOfBirth", label: "Date of birth", type: "date" },
                 { key: "guardianName", label: "Guardian name" },
                 { key: "guardianPhone", label: "Guardian phone" },
-                { key: "classId", label: "Current class", type: "dynamic", source: "classes", required: true },
-                { key: "yearId", label: "Academic year", type: "dynamic", source: "years", required: true }
+                { key: "classId", label: "Assign Class", type: "dynamic", source: "studentClasses" }
             ]
         },
         class: {
@@ -316,9 +361,7 @@
             fields: [
                 { key: "name", label: "Subject name", required: true },
                 { key: "code", label: "Subject code", required: true },
-                { key: "description", label: "Description", type: "textarea" },
-                { key: "forms", label: "Applicable forms", type: "multiselect", options: [[1, "Form 1"], [2, "Form 2"], [3, "Form 3"], [4, "Form 4"]], required: true },
-                { key: "active", label: "Status", type: "select", options: [["true", "Active"], ["false", "Inactive"]], required: true }
+                { key: "forms", label: "Applicable forms", type: "multiselect", options: [[1, "Form 1"], [2, "Form 2"], [3, "Form 3"], [4, "Form 4"]], required: true }
             ]
         },
         year: {
@@ -371,6 +414,10 @@
         switch (field.source) {
             case "teachers": return data.teachers.filter(teacher => teacher.active).map(item => [item.id, `${item.fullName} · ${item.staffId}`]);
             case "classes": return data.classes.filter(group => group.active).map(item => [item.id, `${item.name} · ${yearLabel(item.yearId)}`]);
+            case "studentClasses": return studentClasses.map(item => [
+                item.id,
+                `${item.name}${item.stream ? ` · ${item.stream}` : ""}`
+            ]);
             case "subjects": return data.subjects.filter(subject => subject.active || selectedValues.includes(subject.id)).map(item =>
                 [item.id, `${item.name} · ${item.code}${item.active ? "" : " · Inactive"}`]);
             case "teacherSubjects": {
@@ -409,7 +456,10 @@
             if (field.type === "select" || field.type === "dynamic" || field.type === "multiselect") {
                 const selectedValues = Array.isArray(value) ? value.map(String) : [String(value)];
                 const options = field.options || optionsFor(field, selectedValues);
-                return `<div class="form-field ${wide}"><label for="field-${field.key}">${esc(field.label)}${field.required ? " *" : ""}</label><select class="form-control" id="field-${field.key}" name="${esc(field.key)}" ${field.type === "multiselect" ? "multiple size=4" : ""} ${required}>${options.map(([optionValue, label]) =>
+                const unassignedOption = field.source === "studentClasses"
+                    ? `<option value="" ${selectedValues.includes("") ? "selected" : ""}>Unassigned</option>`
+                    : "";
+                return `<div class="form-field ${wide}"><label for="field-${field.key}">${esc(field.label)}${field.required ? " *" : ""}</label><select class="form-control" id="field-${field.key}" name="${esc(field.key)}" ${field.type === "multiselect" ? "multiple size=4" : ""} ${required}>${unassignedOption}${options.map(([optionValue, label]) =>
                     `<option value="${esc(optionValue)}" ${selectedValues.includes(String(optionValue)) ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>${field.help ? `<span class="form-help">${esc(field.help)}</span>` : ""}</div>`;
             }
             if (field.type === "textarea") return `<div class="form-field wide"><label for="field-${field.key}">${esc(field.label)}</label><textarea class="form-control" id="field-${field.key}" name="${esc(field.key)}" rows="3" placeholder="${esc(field.placeholder || "")}">${esc(value)}</textarea></div>`;
@@ -529,9 +579,6 @@
                 return "This teacher has active class assignments in a subject you are removing. Update or deactivate those assignments first.";
             }
         }
-        if (type === "student" && data.students.some(item => item.id !== editingId && item.admissionNumber.toLowerCase() === values.admissionNumber.toLowerCase())) return "This admission number is already in use.";
-        if (type === "subject" && data.subjects.some(item => item.id !== editingId && item.code.toLowerCase() === values.code.toLowerCase())) return "This subject code is already in use.";
-        if (type === "subject" && data.subjects.some(item => item.id !== editingId && item.name.toLowerCase() === values.name.toLowerCase())) return "A subject with this name already exists.";
         if (type === "class") {
             values.name = `Form ${values.formNumber}${values.stream.toUpperCase()}`;
             if (data.classes.some(item => item.id !== editingId && item.formNumber === Number(values.formNumber) && item.stream.toLowerCase() === values.stream.toLowerCase() && item.yearId === values.yearId)) return "A class with this form, stream, and academic year already exists.";
@@ -553,11 +600,6 @@
             if (group.yearId !== values.yearId) return "Choose a class associated with the selected academic year.";
             if (!group || !subject || !subject.forms.includes(Number(group.formNumber))) return "The selected subject is not available for this class form.";
             if (data.assignments.some(item => item.id !== editingId && item.teacherId === values.teacherId && item.classId === values.classId && item.subjectId === values.subjectId && item.yearId === values.yearId)) return "This teacher, class, subject, and year assignment already exists.";
-        }
-        if (type === "student") {
-            const group = byId(data.classes, values.classId);
-            if (!group || group.yearId !== values.yearId) return "Choose a class associated with the selected academic year.";
-            if (data.students.some(item => item.id !== editingId && item.classId === values.classId && item.yearId === values.yearId && item.admissionNumber === values.admissionNumber)) return "This student already has an assignment in the selected class and year.";
         }
         if (type === "promotion") {
             const student = byId(data.students, editingId);
@@ -655,16 +697,84 @@
         if (type === "subject" && !item.active) data.assignments.filter(assignment => assignment.subjectId === item.id).forEach(assignment => { assignment.active = false; });
     }
 
-    function handleFormSubmit(event) {
+    async function handleFormSubmit(event) {
         event.preventDefault();
         if (event.submitter?.value !== "save") {
             dialog.close();
+            return;
+        }
+        if (editing?.type === "calendar-year" || editing?.type === "calendar-term") {
+            saveCalendarForm();
             return;
         }
         const values = formValues();
         const error = validateForm(editing.type, values, editing.id);
         if (error) {
             formError.textContent = error;
+            return;
+        }
+        if (editing.type === "subject") {
+            const saveButton = document.getElementById("saveRecordButton");
+            saveButton.disabled = true;
+            try {
+                await window.EaglesAuth.createSubject({
+                    name: values.name,
+                    code: values.code,
+                    forms: values.forms
+                });
+                subjectRecordsLoaded = false;
+                teacherRecordsLoaded = false;
+                const refreshResults = await Promise.allSettled([loadSubjects(), refreshDashboardStats()]);
+                dialog.close();
+                const refreshFailure = refreshResults.find(result => result.status === "rejected");
+                if (refreshFailure) {
+                    showToast(`Subject saved, but refreshed data could not be loaded: ${refreshFailure.reason.message}`);
+                    subjectRecordsError = refreshFailure.reason;
+                    subjectRecordsLoaded = false;
+                } else {
+                    showToast("Subject added");
+                }
+                if (activeView === "subjects") renderSubjects();
+            } catch (saveError) {
+                formError.textContent = saveError.message || "Subject could not be saved.";
+            } finally {
+                saveButton.disabled = false;
+            }
+            return;
+        }
+        if (editing.type === "student") {
+            const saveButton = document.getElementById("saveRecordButton");
+            const wasEditing = Boolean(editing.id);
+            const student = {
+                fullName: values.fullName,
+                admissionNumber: values.admissionNumber,
+                gender: values.gender,
+                dateOfBirth: values.dateOfBirth || null,
+                guardianName: values.guardianName,
+                guardianPhone: values.guardianPhone,
+                classId: values.classId || null
+            };
+            saveButton.disabled = true;
+            try {
+                if (wasEditing) await window.EaglesAuth.updateStudent(editing.id, student);
+                else await window.EaglesAuth.createStudent(student);
+                studentRecordsLoaded = false;
+                const refreshResults = await Promise.allSettled([loadStudentRecords(), refreshDashboardStats()]);
+                dialog.close();
+                const refreshFailure = refreshResults.find(result => result.status === "rejected");
+                if (refreshFailure) {
+                    showToast(`Student saved, but refreshed data could not be loaded: ${refreshFailure.reason.message}`);
+                    studentRecordsError = refreshFailure.reason;
+                    studentRecordsLoaded = false;
+                } else {
+                    showToast(wasEditing ? "Student updated" : "Student added");
+                }
+                if (activeView === "students") renderStudents();
+            } catch (saveError) {
+                formError.textContent = saveError.message || "Student could not be saved.";
+            } finally {
+                saveButton.disabled = false;
+            }
             return;
         }
         const labels = {
@@ -695,46 +805,172 @@
     }
 
     function renderTeachers() {
-        const filters = [{ key: "status", label: "status", options: [
-            { value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }
-        ] }];
-        renderListPage("teachers", {
-            type: "teacher", add: true, addLabel: "Add teacher", searchPlaceholder: "Search name, email or staff ID",
-            rows: () => data.teachers,
-            search: row => `${row.fullName} ${row.email} ${row.staffId}`,
-            filters,
-            filter: (row, key) => key === "status" ? (row.active ? "active" : "inactive") : "",
-            columns: [
-                { label: "Teacher", render: row => `<span class="primary-cell">${esc(row.fullName)}</span><span class="secondary-cell">${esc(row.staffId)}</span>` },
-                { label: "Email & phone", render: row => `${esc(row.email)}<span class="secondary-cell">${esc(row.phone || "No phone recorded")}</span>` },
-                { label: "Subjects taught", render: row => esc((row.subjectIds || []).map(id => subjectName(id)).join(", ") || "None selected") },
-                { label: "Assignments", render: row => String(data.assignments.filter(item => item.teacherId === row.id && item.active).length) },
-                { label: "Status", render: row => statusPill(row.active) },
-                { label: "", render: row => `<div class="row-actions"><button class="text-action" data-action="details" data-type="teacher" data-id="${esc(row.id)}">View</button>${actionButtons("teacher", row.id, { toggle: row.active ? "Deactivate" : "Activate", edit: true }).replace(/^<div class="row-actions">|<\/div>$/g, "")}</div>` }
-            ]
-        });
+        if (!teacherRecordsLoaded && !teacherRecordsError) {
+            content.innerHTML = `${heading("teachers")}<section class="panel"><p>Loading teachers and subjects…</p></section>`;
+            loadTeacherRecords();
+            return;
+        }
+        if (teacherRecordsError) {
+            content.innerHTML = `${heading("teachers")}<section class="panel"><h2>Teacher records unavailable</h2><p>${esc(teacherRecordsError.message)}</p><button class="button button-primary" type="button" data-teacher-retry>Retry</button></section>`;
+            return;
+        }
+
+        const subjectOptions = teacherSubjects.map(subject =>
+            `<option value="${esc(subject.id)}">${esc(subject.name)}${subject.code ? ` · ${esc(subject.code)}` : ""}</option>`
+        ).join("");
+        const subjectHelp = teacherSubjects.length
+            ? "Select at least one active subject."
+            : "No active subjects. Create a subject first in Subjects.";
+        const rows = realTeachers.map(teacher => {
+            const name = [teacher.firstName, teacher.lastName].filter(Boolean).join(" ");
+            const subjects = (teacher.subjects || []).map(subject => subject.name).join(", ");
+            return `<tr>
+                <td><span class="primary-cell">${esc(name)}</span></td>
+                <td>${esc(teacher.email)}<span class="secondary-cell">${esc(teacher.phone || "No phone recorded")}</span></td>
+                <td>${esc(subjects || "No active-term subjects")}</td>
+                <td><span class="status-pill ${teacher.status === "active" ? "active" : "inactive"}">${esc(teacher.status)}</span></td>
+                <td><button class="text-action" type="button" data-resend-teacher-invite="${esc(teacher.id)}">Resend Invite</button></td>
+            </tr>`;
+        }).join("");
+        content.innerHTML = `${heading("teachers")}
+            <section class="panel" aria-labelledby="createTeacherHeading">
+                <div class="panel-heading"><div><h2 id="createTeacherHeading">Add teacher</h2><p>Creates a staff profile, assigns subjects for the active year and term, and sends an email OTP invite.</p></div></div>
+                <form id="teacherCreateForm" novalidate>
+                    <div class="form-grid">
+                        <div class="form-field"><label for="teacherFirstName">First name</label><input class="form-control" id="teacherFirstName" name="firstName" required maxlength="100"></div>
+                        <div class="form-field"><label for="teacherLastName">Last name</label><input class="form-control" id="teacherLastName" name="lastName" required maxlength="100"></div>
+                        <div class="form-field"><label for="teacherEmail">Email</label><input class="form-control" id="teacherEmail" name="email" type="email" required maxlength="320"></div>
+                        <div class="form-field"><label for="teacherPhone">Phone</label><input class="form-control" id="teacherPhone" name="phone" type="tel" maxlength="64"></div>
+                        <div class="form-field"><label for="teacherSubjectIds">Subjects</label><select class="form-control" id="teacherSubjectIds" name="subjectIds" multiple required size="5" ${teacherSubjects.length ? "" : "disabled"}>${subjectOptions}</select><small class="form-help">${esc(subjectHelp)}</small></div>
+                        <div class="form-field"><label for="teacherStatus">Status</label><select class="form-control" id="teacherStatus" name="status"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+                    </div>
+                    <p class="form-error" id="teacherFormError" role="alert"></p>
+                    <button class="button button-primary" type="submit" ${teacherSubjects.length ? "" : "disabled"}>Create teacher &amp; send invite</button>
+                </form>
+            </section>
+            <section class="section-heading"><h2>Teacher records</h2><span class="section-note">${realTeachers.length} teachers</span></section>
+            <div class="table-card"><div class="table-scroll"><table>
+                <thead><tr><th>Teacher</th><th>Email &amp; phone</th><th>Active-term subjects</th><th>Status</th><th></th></tr></thead>
+                <tbody>${rows || `<tr><td class="empty-state" colspan="5">No teacher records yet.</td></tr>`}</tbody>
+            </table></div></div>`;
+    }
+
+    function loadTeacherRecords() {
+        if (teacherRecordsLoading) return;
+        teacherRecordsLoading = true;
+        teacherRecordsError = null;
+        Promise.all([window.EaglesAuth.teachers(), window.EaglesAuth.subjects()])
+            .then(([teachers, subjects]) => {
+                realTeachers = teachers;
+                teacherSubjects = subjects;
+                teacherRecordsLoaded = true;
+            })
+            .catch(error => {
+                teacherRecordsError = error;
+            })
+            .finally(() => {
+                teacherRecordsLoading = false;
+                if (activeView === "teachers") renderTeachers();
+            });
+    }
+
+    async function createTeacherFromForm(event) {
+        event.preventDefault();
+        const formElement = event.target?.id === "teacherCreateForm"
+            ? event.target
+            : document.getElementById("teacherCreateForm");
+        if (!formElement) {
+            console.error("Teacher creation form could not be found.");
+            return;
+        }
+        const errorElement = document.getElementById("teacherFormError");
+        const submitButton = formElement.querySelector("[type='submit']");
+        errorElement.textContent = "";
+        if (typeof formElement.reportValidity === "function") {
+            if (!formElement.reportValidity()) return;
+        } else if (typeof formElement.checkValidity === "function") {
+            if (!formElement.checkValidity()) return;
+        } else {
+            console.error("Teacher creation form does not support validity checks.");
+            return;
+        }
+        const formData = new FormData(formElement);
+        const subjectIds = [...formElement.elements.namedItem("subjectIds").selectedOptions]
+            .map(option => option.value);
+        submitButton.disabled = true;
+        try {
+            const result = await window.EaglesAuth.createTeacher({
+                firstName: formData.get("firstName"),
+                lastName: formData.get("lastName"),
+                email: formData.get("email"),
+                phone: formData.get("phone"),
+                subjectIds,
+                status: formData.get("status")
+            });
+            if (result.emailSent === false) {
+                const message = `Teacher created, but OTP email could not be sent: ${result.emailError || "Unknown Supabase Auth error."}`;
+                errorElement.textContent = message;
+                showToast(message);
+            } else {
+                showToast(result.message || "Invite email sent.");
+            }
+            teacherRecordsLoaded = false;
+            teacherRecordsError = null;
+            renderTeachers();
+        } catch (error) {
+            errorElement.textContent = error.message || "Teacher could not be created.";
+            showToast(error.message || "Teacher could not be created.");
+            teacherRecordsLoaded = false;
+            loadTeacherRecords();
+        } finally {
+            submitButton.disabled = false;
+        }
+    }
+
+    async function loadStudentRecords() {
+        const [students, classes] = await Promise.all([
+            window.EaglesAuth.students(),
+            window.EaglesAuth.classes()
+        ]);
+        studentRecords = students;
+        studentClasses = classes;
+        studentRecordsLoaded = true;
+        studentRecordsError = null;
     }
 
     function renderStudents() {
-        const filters = [
-            { key: "form", label: "form", options: [1, 2, 3, 4].map(number => ({ value: String(number), label: `Form ${number}` })) },
-            { key: "class", label: "class", options: data.classes.map(group => ({ value: group.id, label: group.name })) },
-            { key: "year", label: "year", options: data.years.map(year => ({ value: year.id, label: year.label })) }
-        ];
-        renderListPage("students", {
-            type: "student", add: true, addLabel: "Add student", searchPlaceholder: "Search name or admission number",
-            rows: () => data.students,
-            search: row => `${row.fullName} ${row.admissionNumber} ${className(row.classId)}`,
-            filters,
-            filter: (row, key) => key === "form" ? String(byId(data.classes, row.classId)?.formNumber || "") : key === "class" ? row.classId : row.yearId,
-            columns: [
-                { label: "Student", render: row => `<span class="primary-cell">${esc(row.fullName)}</span><span class="secondary-cell">${esc(row.admissionNumber)}</span>` },
-                { label: "Form / class", render: row => `${esc(className(row.classId))}<span class="secondary-cell">${esc(yearLabel(row.yearId))}</span>` },
-                { label: "Guardian", render: row => `${esc(row.guardianName || "—")}<span class="secondary-cell">${esc(row.guardianPhone || "")}</span>` },
-                { label: "History", render: row => String((row.history || []).length) },
-                { label: "", render: row => `<div class="row-actions"><button class="text-action" data-action="details" data-type="student" data-id="${esc(row.id)}">View</button><button class="text-action" data-action="edit" data-type="student" data-id="${esc(row.id)}">Edit</button><button class="text-action" data-action="promote" data-id="${esc(row.id)}">Promote</button></div>` }
-            ]
-        });
+        if (!studentRecordsLoaded && !studentRecordsError) {
+            content.innerHTML = `${heading("students")}<section class="panel"><p>Loading students…</p></section>`;
+            if (!studentRecordsLoading) {
+                studentRecordsLoading = true;
+                loadStudentRecords().catch(error => {
+                    studentRecordsError = error;
+                }).finally(() => {
+                    studentRecordsLoading = false;
+                    if (activeView === "students") renderStudents();
+                });
+            }
+            return;
+        }
+        if (studentRecordsError) {
+            content.innerHTML = `${heading("students")}<section class="panel"><h2>Student records unavailable</h2><p>${esc(studentRecordsError.message)}</p><button class="button button-primary" type="button" data-student-retry>Retry</button></section>`;
+            return;
+        }
+        const rows = studentRecords.map(student => `<tr>
+            <td><span class="primary-cell">${esc(student.fullName)}</span><span class="secondary-cell">${esc(student.admissionNumber)}</span></td>
+            <td>${esc(student.className || "Unassigned")}</td>
+            <td>${esc(student.guardianName || "—")}<span class="secondary-cell">${esc(student.guardianPhone || "")}</span></td>
+            <td><span class="status-pill ${student.status === "active" ? "active" : "inactive"}">${esc(student.status)}</span></td>
+            <td><button class="text-action" type="button" data-student-edit="${esc(student.id)}">Edit</button></td>
+        </tr>`).join("");
+        content.innerHTML = `${heading("students")}
+            <section class="panel">
+                <div class="panel-heading"><div><h2>Student records</h2><p>Each student has one class assignment for the active academic year. Class assignment is optional.</p></div><button class="button button-primary" type="button" data-student-add>Add student</button></div>
+                <div class="table-card"><div class="table-scroll"><table>
+                    <thead><tr><th>Student</th><th>Class</th><th>Guardian</th><th>Status</th><th></th></tr></thead>
+                    <tbody>${rows || `<tr><td class="empty-state" colspan="5">No student records yet.</td></tr>`}</tbody>
+                </table></div></div>
+            </section>`;
     }
 
     function renderClasses() {
@@ -761,43 +997,212 @@
         });
     }
 
+    let subjectRecords = [];
+    let subjectRecordsLoaded = false;
+    let subjectRecordsLoading = false;
+    let subjectRecordsError = null;
+
+    async function loadSubjects() {
+        subjectRecords = await window.EaglesAuth.subjects();
+        subjectRecordsLoaded = true;
+        subjectRecordsError = null;
+    }
+
     function renderSubjects() {
-        renderListPage("subjects", {
-            type: "subject", add: true, addLabel: "Add subject", searchPlaceholder: "Search subject name or code",
-            rows: () => data.subjects,
-            search: row => `${row.name} ${row.code} ${row.description}`,
-            columns: [
-                { label: "Subject", render: row => `<span class="primary-cell">${esc(row.name)}</span><span class="secondary-cell">${esc(row.code)}</span>` },
-                { label: "Forms", render: row => esc((row.forms || []).sort().map(number => `F${number}`).join(", ") || "—") },
-                { label: "Active assignments", render: row => String(data.assignments.filter(item => item.subjectId === row.id && item.active).length) },
-                { label: "Status", render: row => statusPill(row.active) },
-                { label: "", render: row => actionButtons("subject", row.id, { toggle: row.active ? "Deactivate" : "Activate" }) }
-            ]
+        if (!subjectRecordsLoaded && !subjectRecordsError) {
+            content.innerHTML = `${heading("subjects")}<section class="panel"><p>Loading subjects…</p></section>`;
+            if (!subjectRecordsLoading) {
+                subjectRecordsLoading = true;
+                loadSubjects().catch(error => {
+                    subjectRecordsError = error;
+                }).finally(() => {
+                    subjectRecordsLoading = false;
+                    if (activeView === "subjects") renderSubjects();
+                });
+            }
+            return;
+        }
+        if (subjectRecordsError) {
+            content.innerHTML = `${heading("subjects")}<section class="panel"><h2>Subject records unavailable</h2><p>${esc(subjectRecordsError.message)}</p><button class="button button-primary" type="button" data-subject-retry>Retry</button></section>`;
+            return;
+        }
+        const rows = subjectRecords.map(subject => `<tr>
+            <td><span class="primary-cell">${esc(subject.name)}</span></td>
+            <td>${esc(subject.code || "—")}</td>
+            <td>${esc((subject.forms || []).map(number => `F${number}`).join(", ") || "—")}</td>
+            <td><span class="status-pill active">Active</span></td>
+        </tr>`).join("");
+        content.innerHTML = `${heading("subjects")}
+            <section class="panel">
+                <div class="panel-heading"><div><h2>Subject catalogue</h2><p>Active subjects are available for teacher assignments.</p></div><button class="button button-primary" type="button" data-subject-add>Add subject</button></div>
+                <div class="table-card"><div class="table-scroll"><table>
+                    <thead><tr><th>Subject</th><th>Code</th><th>Forms</th><th>Status</th></tr></thead>
+                    <tbody>${rows || `<tr><td class="empty-state" colspan="4">No active subjects yet.</td></tr>`}</tbody>
+                </table></div></div>
+            </section>`;
+    }
+
+    async function fetchAcademicCalendar() {
+        const [years, terms] = await Promise.all([
+            window.EaglesAuth.academicYears(),
+            window.EaglesAuth.terms()
+        ]);
+        academicYears = years;
+        academicTerms = terms;
+        academicCalendarLoaded = true;
+        academicCalendarError = null;
+    }
+
+    function loadAcademicCalendar() {
+        if (academicCalendarLoading) return;
+        academicCalendarLoading = true;
+        academicCalendarError = null;
+        content.innerHTML = `${heading("years")}<section class="panel"><p>Loading academic years and terms…</p></section>`;
+        fetchAcademicCalendar().catch(error => {
+            academicCalendarError = error;
+            academicCalendarLoaded = false;
+        }).finally(() => {
+            academicCalendarLoading = false;
+            if (activeView === "years") renderYears();
         });
     }
 
     function renderYears() {
-        const years = data.years.map(year => ({
-            ...year,
-            termsCount: year.terms.length,
-            termsLabel: year.terms.map(term => `${term.name} (${term.open ? "Open" : "Closed"})`).join(", ")
-        }));
-        const yearAction = `<button class="button button-primary" data-action="add" data-type="year">＋ Add year</button>`;
-        content.innerHTML = `${heading("years", yearAction)}<div class="section-note">A new academic year starts with Term 1, Term 2, and Term 3. Historical years and marks are retained.</div><div class="section-heading"><h2>Academic years</h2></div><div class="table-card" id="yearsTable"></div>
-            <div class="section-heading"><div><h2>Terms and reporting windows</h2><span class="section-note">New academic years are created with three terms. Closing a term prevents adding, editing, or removing its marks.</span></div></div><div class="table-card" id="termsTable"></div>`;
+        if (!academicCalendarLoaded) {
+            if (academicCalendarError) {
+                content.innerHTML = `${heading("years")}<section class="panel"><h2>Academic calendar unavailable</h2><p>${esc(academicCalendarError.message)}</p><button class="button button-primary" type="button" data-calendar-retry>Retry</button></section>`;
+                return;
+            }
+            loadAcademicCalendar();
+            return;
+        }
+
+        const actions = `<div class="row-actions"><button class="button button-primary" type="button" data-calendar-add="year">＋ Add year</button><button class="button button-outline" type="button" data-calendar-add="term" ${academicYears.length ? "" : "disabled"}>＋ Add term</button></div>`;
+        const years = academicYears.map(year => {
+            const terms = academicTerms.filter(term => term.academicYearId === year.id);
+            return {
+                ...year,
+                termsCount: terms.length,
+                termsLabel: terms.map(term => `${term.name} (${term.isActive ? "Active" : "Inactive"})`).join(", ")
+            };
+        });
+        content.innerHTML = `${heading("years", actions)}<div class="section-note">Academic years and terms are stored in the school database. Newly created records are inactive until explicitly activated.</div><div class="section-heading"><h2>Academic years</h2></div><div class="table-card" id="yearsTable"></div>
+            <div class="section-heading"><div><h2>Terms and reporting windows</h2><span class="section-note">Each academic year can have one active reporting term.</span></div></div><div class="table-card" id="termsTable"></div>`;
         document.getElementById("yearsTable").innerHTML = renderTable(years, [
-            { label: "Academic year", render: row => `<span class="primary-cell">${esc(row.label)}</span>` },
-            { label: "Terms", render: row => `${row.termsCount}<span class="secondary-cell">${esc(row.termsLabel)}</span>` },
-            { label: "Status", render: row => statusPill(row.active) },
-            { label: "", render: row => actionButtons("year", row.id, { toggle: row.active ? "" : "Set active" }) }
+            { label: "Academic year", render: row => `<span class="primary-cell">${esc(row.label)}</span><span class="secondary-cell">${esc(row.startsOn || "Dates not set")} – ${esc(row.endsOn || "Dates not set")}</span>` },
+            { label: "Terms", render: row => `${row.termsCount}<span class="secondary-cell">${esc(row.termsLabel || "No terms")}</span>` },
+            { label: "Status", render: row => statusPill(row.isActive) },
+            { label: "", render: row => row.isActive ? "" : `<button class="text-action" type="button" data-calendar-action="activate-year" data-id="${esc(row.id)}">Set active</button>` }
         ], "No academic years configured");
-        const terms = allTerms();
-        document.getElementById("termsTable").innerHTML = renderTable(terms, [
+        document.getElementById("termsTable").innerHTML = renderTable(academicTerms.map(term => ({
+            ...term,
+            yearLabel: academicYears.find(year => year.id === term.academicYearId)?.label || "Unknown academic year"
+        })), [
             { label: "Term", render: row => `<span class="primary-cell">${esc(row.name)}</span><span class="secondary-cell">${esc(row.yearLabel)}</span>` },
             { label: "Dates", render: row => `${esc(row.startsOn || "Not set")} – ${esc(row.endsOn || "Not set")}` },
-            { label: "Status", render: row => statusPill(row.open ? "Open" : "Closed", row.open ? "open" : "closed") },
-            { label: "", render: row => `<div class="row-actions"><button class="text-action" data-action="edit" data-type="term" data-id="${esc(row.id)}">Edit</button><button class="text-action" data-action="toggle-term" data-id="${esc(row.id)}">${row.open ? "Close" : "Open"}</button></div>` }
+            { label: "Status", render: row => statusPill(row.isActive ? "Active" : "Inactive", row.isActive ? "open" : "closed") },
+            { label: "", render: row => `<button class="text-action" type="button" data-calendar-action="${row.isActive ? "close-term" : "activate-term"}" data-id="${esc(row.id)}">${row.isActive ? "Close" : "Set active"}</button>` }
         ], "No terms configured");
+    }
+
+    function openCalendarForm(type) {
+        const isYear = type === "year";
+        editing = { type: `calendar-${type}` };
+        document.getElementById("dialogEyebrow").textContent = "Academic calendar";
+        document.getElementById("dialogTitle").textContent = `Add ${isYear ? "academic year" : "reporting term"}`;
+        document.getElementById("saveRecordButton").textContent = "Save record";
+        document.getElementById("saveRecordButton").hidden = false;
+        formError.textContent = "";
+        const dateFields = `<div class="form-field"><label for="calendar-starts-on">Start date</label><input class="form-control" id="calendar-starts-on" name="startsOn" type="date"></div><div class="form-field"><label for="calendar-ends-on">End date</label><input class="form-control" id="calendar-ends-on" name="endsOn" type="date"></div>`;
+        if (isYear) {
+            formFields.innerHTML = `<div class="form-grid"><div class="form-field wide"><label for="calendar-label">Academic year label *</label><input class="form-control" id="calendar-label" name="label" required maxlength="64" placeholder="e.g. 2027 / 2028"></div>${dateFields}</div>`;
+        } else {
+            formFields.innerHTML = `<div class="form-grid"><div class="form-field wide"><label for="calendar-year-id">Academic year *</label><select class="form-control" id="calendar-year-id" name="academicYearId" required>${academicYears.map(year => `<option value="${esc(year.id)}">${esc(year.label)}</option>`).join("")}</select></div><div class="form-field wide"><label for="calendar-term-name">Term name *</label><input class="form-control" id="calendar-term-name" name="name" required maxlength="64" placeholder="e.g. Term 1"></div>${dateFields}</div>`;
+        }
+        dialog.showModal();
+        formFields.querySelector("input,select")?.focus();
+    }
+
+    async function saveCalendarForm() {
+        const startsOn = form.elements.namedItem("startsOn").value || null;
+        const endsOn = form.elements.namedItem("endsOn").value || null;
+        if (startsOn && endsOn && endsOn < startsOn) {
+            formError.textContent = "The end date must be on or after the start date.";
+            return;
+        }
+        let saved = false;
+        try {
+            if (editing.type === "calendar-year") {
+                const label = form.elements.namedItem("label").value.trim();
+                if (!label) {
+                    formError.textContent = "Academic year label is required.";
+                    return;
+                }
+                await window.EaglesAuth.createAcademicYear({ label, startsOn, endsOn });
+                saved = true;
+            } else {
+                const name = form.elements.namedItem("name").value.trim();
+                if (!name) {
+                    formError.textContent = "Term name is required.";
+                    return;
+                }
+                await window.EaglesAuth.createTerm({
+                    academicYearId: form.elements.namedItem("academicYearId").value,
+                    name,
+                    startsOn,
+                    endsOn
+                });
+                saved = true;
+            }
+            await fetchAcademicCalendar();
+            await refreshDashboardStats();
+            dialog.close();
+            showToast("Academic calendar record added");
+            render();
+        } catch (error) {
+            if (saved) {
+                dialog.close();
+                academicCalendarError = error;
+                academicCalendarLoaded = false;
+                showToast(`Record saved, but the calendar could not be refreshed: ${error.message}`);
+                render();
+            } else {
+                formError.textContent = error.message;
+            }
+        }
+    }
+
+    async function refreshDashboardStats() {
+        try {
+            overviewStats = await window.EaglesAuth.dashboardStats();
+            overviewStatsError = null;
+        } catch (error) {
+            overviewStatsError = error;
+        }
+        if (activeView === "overview") renderOverview();
+    }
+
+    async function handleCalendarAction(action) {
+        const { calendarAction, id } = action.dataset;
+        try {
+            if (calendarAction === "activate-year") await window.EaglesAuth.setAcademicYearActive(id, true);
+            if (calendarAction === "activate-term") await window.EaglesAuth.setTermActive(id, true);
+            if (calendarAction === "close-term") await window.EaglesAuth.setTermActive(id, false);
+        } catch (error) {
+            showToast(error.message);
+            return;
+        }
+        try {
+            await fetchAcademicCalendar();
+            await refreshDashboardStats();
+            showToast("Academic calendar updated");
+            render();
+        } catch (error) {
+            academicCalendarError = error;
+            academicCalendarLoaded = false;
+            showToast(`Calendar updated, but could not be refreshed: ${error.message}`);
+            if (activeView === "years") renderYears();
+        }
     }
 
     function renderAssignments() {
@@ -1006,7 +1411,7 @@
                 <div class="form-field"><label for="settingPhone">School phone</label><input class="form-control" id="settingPhone" name="phone" value="${esc(settings.phone)}"></div>
                 <div class="form-field"><label for="settingEmail">School email</label><input class="form-control" id="settingEmail" name="email" type="email" value="${esc(settings.email)}"></div>
                 <div class="form-field wide"><label for="settingAddress">School address</label><input class="form-control" id="settingAddress" name="address" value="${esc(settings.address)}"></div>
-                <div class="form-field wide"><label for="settingLogo">School logo asset path</label><input class="form-control" id="settingLogo" name="logo" value="${esc(settings.logo || "images.jpg")}"><span class="form-help">The school logo used in the existing report pages. This demo does not upload files.</span></div>
+                <div class="form-field wide"><label for="settingLogo">School logo asset path</label><input class="form-control" id="settingLogo" name="logo" value="${esc(settings.logo || "asserts/images/images.jpg")}"><span class="form-help">The school logo used in the existing report pages. This demo does not upload files.</span></div>
                 <div class="form-field"><label for="settingYear">Default academic year</label><select class="form-control" id="settingYear" name="defaultYearId">${yearOptions}</select></div>
                 <div class="form-field"><label for="settingTerm">Default reporting term</label><select class="form-control" id="settingTerm" name="defaultTermId">${terms.map(term => `<option value="${esc(term.id)}" ${term.id === settings.defaultTermId ? "selected" : ""}>${esc(term.name)}</option>`).join("")}</select></div>
                 <div class="form-field"><label><input type="checkbox" name="showPositions" ${settings.showPositions ? "checked" : ""}> Show positions in reports</label></div>
@@ -1179,7 +1584,16 @@
             else button.removeAttribute("aria-current");
         });
         document.getElementById("viewCrumb").textContent = views[activeView].title;
-        if (window.AdminDataError) {
+        const calendarView = activeView === "years";
+        const liveDataView = calendarView || activeView === "teachers";
+        document.querySelector(".demo-badge").hidden = liveDataView;
+        document.getElementById("resetDemoButton").hidden = liveDataView;
+        document.querySelector(".page-footer span").textContent = calendarView
+            ? "Academic years and terms are live database records; other dashboard records are demonstrations."
+            : activeView === "teachers"
+                ? "Teacher profiles, active-term subject assignments, and invitations are managed through the school API."
+            : "Academic years, terms, account and overview statistics are provided by the API; other records are demonstrations.";
+        if (window.AdminDataError && !liveDataView) {
             content.innerHTML = `${heading("overview")}<section class="panel"><h2>Demo data could not be loaded</h2><p>${esc(window.AdminDataError.message)}</p><button class="button button-primary" id="recoveryReset">Reset demo data</button></section>`;
             document.getElementById("recoveryReset").addEventListener("click", () => {
                 try {
@@ -1219,8 +1633,79 @@
     });
 
     content.addEventListener("click", event => {
+        const addStudent = event.target.closest("[data-student-add]");
+        if (addStudent) {
+            openForm("student");
+            return;
+        }
+        const editStudent = event.target.closest("[data-student-edit]");
+        if (editStudent) {
+            const student = studentRecords.find(record => record.id === editStudent.dataset.studentEdit);
+            if (student) openForm("student", student);
+            return;
+        }
+        const retryStudents = event.target.closest("[data-student-retry]");
+        if (retryStudents) {
+            studentRecordsError = null;
+            studentRecordsLoaded = false;
+            renderStudents();
+            return;
+        }
+        const addSubject = event.target.closest("[data-subject-add]");
+        if (addSubject) {
+            openForm("subject");
+            return;
+        }
+        const retrySubjects = event.target.closest("[data-subject-retry]");
+        if (retrySubjects) {
+            subjectRecordsError = null;
+            subjectRecordsLoaded = false;
+            renderSubjects();
+            return;
+        }
+        const retryTeachers = event.target.closest("[data-teacher-retry]");
+        if (retryTeachers) {
+            teacherRecordsError = null;
+            teacherRecordsLoaded = false;
+            loadTeacherRecords();
+            return;
+        }
+        const resendInvite = event.target.closest("[data-resend-teacher-invite]");
+        if (resendInvite) {
+            resendInvite.disabled = true;
+            window.EaglesAuth.resendTeacherInvite(resendInvite.dataset.resendTeacherInvite)
+                .then(result => {
+                    if (result.emailSent === false) {
+                        showToast(`OTP email could not be sent: ${result.emailError || "Unknown Supabase Auth error."}`);
+                    } else {
+                        showToast(result.message || "Invite email sent.");
+                    }
+                })
+                .catch(error => showToast(error.message || "Invite could not be resent."))
+                .finally(() => { resendInvite.disabled = false; });
+            return;
+        }
+        const retryCalendar = event.target.closest("[data-calendar-retry]");
+        if (retryCalendar) {
+            loadAcademicCalendar();
+            return;
+        }
+        const calendarAdd = event.target.closest("[data-calendar-add]");
+        if (calendarAdd) {
+            openCalendarForm(calendarAdd.dataset.calendarAdd);
+            return;
+        }
+        const calendarAction = event.target.closest("[data-calendar-action]");
+        if (calendarAction) {
+            handleCalendarAction(calendarAction);
+            return;
+        }
         const action = event.target.closest("[data-action]");
         if (action) handleAction(action);
+    });
+
+    content.addEventListener("submit", event => {
+        if (event.target.id === "teacherCreateForm") createTeacherFromForm(event);
     });
 
     form.addEventListener("submit", handleFormSubmit);
@@ -1244,6 +1729,16 @@
         } catch (error) {
             showToast(`Could not reset demo data: ${error.message}`);
         }
+    });
+
+    document.getElementById("logoutButton").addEventListener("click", async () => {
+        if (!window.EaglesAuth) return;
+        try {
+            await window.EaglesAuth.logout();
+        } catch {
+            window.EaglesAuth.clear();
+        }
+        window.location.replace("login.html");
     });
 
     document.getElementById("menuButton").addEventListener("click", event => {

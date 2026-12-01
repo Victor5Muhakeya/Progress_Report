@@ -1,0 +1,290 @@
+(() => {
+    "use strict";
+
+    const CSRF_STORAGE_KEY = "eagles-admin-csrf-v1";
+    const TEACHER_CSRF_STORAGE_KEY = "eagles-teacher-csrf-v1";
+    const apiBaseMeta = document.querySelector("meta[name='eagles-api-base']");
+    const configuredBase = apiBaseMeta?.content.trim();
+    let apiBase;
+    let apiBaseError;
+
+    if (configuredBase) {
+        try {
+            const parsedBase = new URL(configuredBase);
+            if (!["http:", "https:"].includes(parsedBase.protocol) ||
+                !parsedBase.hostname ||
+                parsedBase.username ||
+                parsedBase.password ||
+                parsedBase.search ||
+                parsedBase.hash ||
+                !["", "/", "/api"].includes(parsedBase.pathname)) {
+                throw new Error();
+            }
+            apiBase = `${parsedBase.origin}${parsedBase.pathname === "/api" ? "/api" : ""}`;
+        } catch {
+            apiBaseError = new Error("API configuration is invalid. Set the eagles-api-base meta tag to the backend HTTP/HTTPS origin.");
+        }
+    } else if (["localhost", "127.0.0.1", "::1", "[::1]"].includes(window.location.hostname)) {
+        const apiHostname = window.location.hostname === "::1"
+            ? "[::1]"
+            : window.location.hostname;
+        apiBase = `http://${apiHostname}:3000`;
+    } else {
+        apiBaseError = new Error("API configuration is missing. Set the eagles-api-base meta tag to the backend HTTP/HTTPS origin.");
+    }
+
+    function apiUrl(path) {
+        if (apiBaseError) throw apiBaseError;
+        const prefix = apiBase.endsWith("/api") ? apiBase : `${apiBase}/api`;
+        return `${prefix}${path}`;
+    }
+
+    async function request(path, options = {}) {
+        const headers = new Headers(options.headers || {});
+        if (options.body) headers.set("Content-Type", "application/json");
+        if (["POST", "PUT", "PATCH", "DELETE"].includes((options.method || "GET").toUpperCase())) {
+            const csrfKey = path.startsWith("/auth/teacher/") || path.startsWith("/teacher/")
+                ? TEACHER_CSRF_STORAGE_KEY
+                : CSRF_STORAGE_KEY;
+            const csrfToken = sessionStorage.getItem(csrfKey);
+            if (csrfToken) headers.set("X-CSRF-Token", csrfToken);
+        }
+
+        const response = await fetch(apiUrl(path), {
+            ...options,
+            headers,
+            credentials: "include"
+        });
+        const contentType = response.headers.get("content-type") || "";
+        const body = contentType.includes("application/json")
+            ? await response.json()
+            : null;
+        return { response, body };
+    }
+
+    window.EaglesAuth = Object.freeze({
+        async login(email, password) {
+            const { response, body } = await request("/auth/login", {
+                method: "POST",
+                body: JSON.stringify({ email, password })
+            });
+            if (!response.ok) {
+                throw new Error(body?.error || "Login could not be completed.");
+            }
+            if (body?.csrfToken) {
+                sessionStorage.setItem(CSRF_STORAGE_KEY, body.csrfToken);
+            }
+            return body;
+        },
+        async me() {
+            const { response, body } = await request("/auth/me");
+            return { response, body };
+        },
+        async dashboardStats() {
+            const { response, body } = await request("/admin/dashboard/stats");
+            if (!response.ok) {
+                throw new Error(body?.error || "Dashboard statistics could not be loaded.");
+            }
+            return body.stats;
+        },
+        async academicYears() {
+            const { response, body } = await request("/admin/academic-years");
+            if (!response.ok) {
+                throw new Error(body?.error || "Academic years could not be loaded.");
+            }
+            return body.academicYears;
+        },
+        async teachers() {
+            const { response, body } = await request("/admin/teachers");
+            if (!response.ok) throw new Error(body?.error || "Teachers could not be loaded.");
+            return body.teachers;
+        },
+        async students() {
+            const { response, body } = await request("/admin/students");
+            if (!response.ok) throw new Error(body?.error || "Students could not be loaded.");
+            return body.students;
+        },
+        async classes() {
+            const { response, body } = await request("/admin/classes");
+            if (!response.ok) throw new Error(body?.error || "Classes could not be loaded.");
+            return body.classes;
+        },
+        async createStudent(student) {
+            const { response, body } = await request("/admin/students", {
+                method: "POST",
+                body: JSON.stringify(student)
+            });
+            if (!response.ok) throw new Error(body?.error || "Student could not be created.");
+            return body.student;
+        },
+        async updateStudent(id, student) {
+            const { response, body } = await request(`/admin/students/${encodeURIComponent(id)}`, {
+                method: "PUT",
+                body: JSON.stringify(student)
+            });
+            if (!response.ok) throw new Error(body?.error || "Student could not be updated.");
+            return body.student;
+        },
+        async subjects() {
+            const { response, body } = await request("/admin/subjects");
+            if (!response.ok) throw new Error(body?.error || "Subjects could not be loaded.");
+            if (!Array.isArray(body?.subjects)) {
+                console.error("Unexpected active subjects API response:", body);
+                throw new Error("Subjects could not be loaded because the API response was invalid.");
+            }
+            if (body.subjects.length === 0) {
+                console.info("Active subjects API response:", body);
+            }
+            return body.subjects;
+        },
+        async createSubject(subject) {
+            const { response, body } = await request("/admin/subjects", {
+                method: "POST",
+                body: JSON.stringify(subject)
+            });
+            if (!response.ok) throw new Error(body?.error || "Subject could not be created.");
+            return body.subject;
+        },
+        async createTeacher(teacher) {
+            const { response, body } = await request("/admin/teachers", {
+                method: "POST",
+                body: JSON.stringify(teacher)
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher could not be created.");
+            return body;
+        },
+        async resendTeacherInvite(id) {
+            const { response, body } = await request(`/admin/teachers/${encodeURIComponent(id)}/resend-invite`, {
+                method: "POST",
+                body: JSON.stringify({})
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher invite could not be resent.");
+            return body;
+        },
+        async terms(academicYearId) {
+            const query = academicYearId
+                ? `?academicYearId=${encodeURIComponent(academicYearId)}`
+                : "";
+            const { response, body } = await request(`/admin/terms${query}`);
+            if (!response.ok) {
+                throw new Error(body?.error || "Terms could not be loaded.");
+            }
+            return body.terms;
+        },
+        async createAcademicYear(year) {
+            const { response, body } = await request("/admin/academic-years", {
+                method: "POST",
+                body: JSON.stringify(year)
+            });
+            if (!response.ok) {
+                throw new Error(body?.error || "Academic year could not be created.");
+            }
+            return body.academicYear;
+        },
+        async setAcademicYearActive(id, isActive) {
+            const { response, body } = await request(`/admin/academic-years/${encodeURIComponent(id)}/active`, {
+                method: "PATCH",
+                body: JSON.stringify({ isActive })
+            });
+            if (!response.ok) {
+                throw new Error(body?.error || "Academic year status could not be updated.");
+            }
+            return body.academicYear;
+        },
+        async createTerm(term) {
+            const { response, body } = await request("/admin/terms", {
+                method: "POST",
+                body: JSON.stringify(term)
+            });
+            if (!response.ok) {
+                throw new Error(body?.error || "Term could not be created.");
+            }
+            return body.term;
+        },
+        async setTermActive(id, isActive) {
+            const { response, body } = await request(`/admin/terms/${encodeURIComponent(id)}/active`, {
+                method: "PATCH",
+                body: JSON.stringify({ isActive })
+            });
+            if (!response.ok) {
+                throw new Error(body?.error || "Term status could not be updated.");
+            }
+            return body.term;
+        },
+        async logout() {
+            const { response, body } = await request("/auth/logout", { method: "POST" });
+            sessionStorage.removeItem(CSRF_STORAGE_KEY);
+            if (!response.ok) throw new Error(body?.error || "Logout could not be completed.");
+            return body;
+        },
+        async sendTeacherOtp(email) {
+            const { response, body } = await request("/auth/teacher/send-otp", {
+                method: "POST",
+                body: JSON.stringify({ email })
+            });
+            if (!response.ok) throw new Error(body?.error || "One-time password could not be sent.");
+            return body;
+        },
+        async verifyTeacherOtp(email, token) {
+            const { response, body } = await request("/auth/teacher/verify-otp", {
+                method: "POST",
+                body: JSON.stringify({ email, token })
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher sign-in could not be completed.");
+            if (body?.csrfToken) sessionStorage.setItem(TEACHER_CSRF_STORAGE_KEY, body.csrfToken);
+            return body;
+        },
+        async teacherMe() {
+            const { response, body } = await request("/teacher/me");
+            return { response, body };
+        },
+        async teacherSubjects() {
+            const { response, body } = await request("/teacher/my-subjects");
+            if (!response.ok) throw new Error(body?.error || "Assigned subjects could not be loaded.");
+            return body.subjects;
+        },
+        async teacherClasses() {
+            const { response, body } = await request("/teacher/my-classes");
+            if (!response.ok) throw new Error(body?.error || "Assigned classes could not be loaded.");
+            return body.classes;
+        },
+        async teacherStudents() {
+            const { response, body } = await request("/teacher/students");
+            if (!response.ok) throw new Error(body?.error || "Students could not be loaded.");
+            return body.students;
+        },
+        async teacherProgress() {
+            const { response, body } = await request("/teacher/progress");
+            if (!response.ok) throw new Error(body?.error || "Submission progress could not be loaded.");
+            return body.progress;
+        },
+        async teacherReport(studentId) {
+            const { response, body } = await request(`/teacher/students/${encodeURIComponent(studentId)}/report`);
+            if (!response.ok) throw new Error(body?.error || "Learner report could not be loaded.");
+            return body;
+        },
+        async saveTeacherResults(studentId, results) {
+            const { response, body } = await request(`/teacher/students/${encodeURIComponent(studentId)}/results`, {
+                method: "PUT",
+                body: JSON.stringify({ results })
+            });
+            if (!response.ok) throw new Error(body?.error || "Learner results could not be saved.");
+            return body.results;
+        },
+        async teacherLogout() {
+            const { response, body } = await request("/auth/teacher/logout", {
+                method: "POST",
+                body: JSON.stringify({})
+            });
+            sessionStorage.removeItem(TEACHER_CSRF_STORAGE_KEY);
+            if (!response.ok) throw new Error(body?.error || "Teacher logout could not be completed.");
+            return body;
+        },
+        clear() {
+            sessionStorage.removeItem(CSRF_STORAGE_KEY);
+        },
+        clearTeacher() {
+            sessionStorage.removeItem(TEACHER_CSRF_STORAGE_KEY);
+        }
+    });
+})();

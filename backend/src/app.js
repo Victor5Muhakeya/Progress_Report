@@ -5,6 +5,9 @@ import { config } from "./config/env.js";
 import { getPool } from "./config/database.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { createHealthRouter } from "./routes/health.js";
+import { createAuthRouter } from "./routes/auth.js";
+import { createAdminRouter } from "./routes/admin.js";
+import { createTeacherRouter } from "./routes/teacher.js";
 
 export function createApp({
     appConfig = config,
@@ -19,17 +22,27 @@ export function createApp({
         if (origin && !appConfig.frontendOrigins.includes(origin)) {
             return response.status(403).json({ error: "Origin not allowed" });
         }
+        if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) &&
+            request.path !== "/api/health" &&
+            !origin) {
+            return response.status(403).json({ error: "Origin header required." });
+        }
         return next();
     });
     application.use(cors({
         origin(origin, callback) {
-            callback(null, Boolean(origin && appConfig.frontendOrigins.includes(origin)));
+            if (!origin) return callback(null, true);
+            callback(null, appConfig.frontendOrigins.includes(origin));
         },
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allowedHeaders: ["Content-Type"]
+        allowedHeaders: ["Content-Type", "X-CSRF-Token"],
+        credentials: true
     }));
     application.use(express.json({ limit: "16kb" }));
     application.use("/api/health", createHealthRouter(poolProvider));
+    application.use("/api/auth", createAuthRouter({ poolProvider, appConfig }));
+    application.use("/api/admin", createAdminRouter({ poolProvider, appConfig }));
+    application.use("/api/teacher", createTeacherRouter({ poolProvider, appConfig }));
     application.use(notFoundHandler);
     application.use(errorHandler);
 

@@ -1,14 +1,141 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="refresh" content="0; url=reports.html">
-    <title>Eagles Rising High School</title>
+    <meta name="theme-color" content="#193b34">
+    <meta name="description" content="Welcome to Eagles Rising High School, where knowledge is strength and every learner can soar.">
+    <title>Welcome | Eagles Rising High School</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/welcome.css">
+    <script src="js/welcome.js" defer></script>
 </head>
 <body>
-    <p>Redirecting to the Progress Report System...</p>
-    <a href="reports.html">Continue to Progress Reports</a>
+    <header class="site-header">
+        <a class="brand" href="#home" aria-label="Eagles Rising High School home">
+            <img class="brand-logo" src="asserts/images/images.jpg" alt="">
+            <span class="brand-copy">
+                <strong>Eagles Rising</strong>
+                <small>High School</small>
+            </span>
+        </a>
+        <nav class="site-nav" aria-label="Main navigation">
+            <a href="#about">Our school</a>
+            <a href="#projects">Our community</a>
+            <a href="#news">Discover</a>
+            <a class="nav-cta" href="login.html">Staff portal <span aria-hidden="true">↗</span></a>
+        </nav>
+    </header>
+
+    <main>
+        <section class="hero" id="home" aria-labelledby="hero-title">
+            <div class="hero-copy">
+                <p class="eyebrow"><span></span> Knowledge is strength</p>
+                <h1 id="hero-title">A place to learn.<br><em>A place to rise.</em></h1>
+                <p class="hero-intro">At Eagles Rising High School, we help every learner build the knowledge, confidence, and character to shape a brighter future.</p>
+                <div class="hero-actions">
+                    <a class="button button-gold" href="login.html">Explore our school <span aria-hidden="true">↗</span></a>
+                    <a class="text-link" href="#about">Get to know us <span aria-hidden="true">↓</span></a>
+                </div>
+                <div class="hero-note"><span class="note-mark" aria-hidden="true">✳</span> Learn with purpose. Lead with heart.</div>
+            </div>
+            <div class="hero-visual">
+                <div class="artwork-frame">
+                    <img class="school-art" id="schoolHeroImage" src="asserts/images/eagles wallpaper.jpg" alt="Eagles Rising High School campus">
+                    <div class="artwork-seal"><img src="asserts/images/images.jpg" alt="Eagles Rising High School crest"></div>
+                    <div class="artwork-caption"><span class="caption-dot"></span> Growing together, rising together</div>
+                </div>
+                <span class="visual-spark visual-spark-one" aria-hidden="true">✳</span>
+                <span class="visual-spark visual-spark-two" aria-hidden="true">✳</span>
+            </div>
+        </section>
+
+        <section class="welcome-strip" aria-label="Explore Eagles Rising">
+            <a class="strip-item" href="#about"><span class="strip-icon" aria-hidden="true">01</span><span><strong>Our school</strong><small>What we believe</small></span><span class="strip-arrow" aria-hidden="true">↗</span></a>
+            <a class="strip-item" href="#projects"><span class="strip-icon" aria-hidden="true">02</span><span><strong>Our community</strong><small>How we grow together</small></span><span class="strip-arrow" aria-hidden="true">↗</span></a>
+            <a class="strip-item" href="teacher-dashboard.html"><span class="strip-icon" aria-hidden="true">03</span><span><strong>Learning journey</strong><small>Step into the classroom</small></span><span class="strip-arrow" aria-hidden="true">↗</span></a>
+        </section>
+
+        <section class="about section-wrap" id="about" aria-labelledby="about-title">
+            <div class="about-crest"><img src="asserts/images/images.jpg" alt="Eagles Rising High School crest"><span class="crest-orbit" aria-hidden="true"></span></div>
+            <div class="about-content">
+                <p class="eyebrow">Rooted in purpose</p>
+                <h2 id="about-title">A strong foundation<br>for a soaring future.</h2>
+                <p class="about-copy">We are a community of learners, educators, and families committed to helping young people discover what they can become.</p>
+                <div class="values-grid">
+                    <article class="value-card">
+                        <span class="value-number">01 / OUR MISSION</span>
+                        <h3>Every learner matters.</h3>
+                        <p>To provide inclusive, high-quality education in a supportive and disciplined environment—empowering learners with the knowledge, skills, and values to reach their potential.</p>
+                    </article>
+                    <article class="value-card">
+                        <span class="value-number">02 / OUR VISION</span>
+                        <h3>Ready for a better future.</h3>
+                        <p>To be a leading centre of academic excellence that nurtures responsible, innovative, and confident individuals equipped to shape a better future.</p>
+                    </article>
+                </div>
+            </div>
+        </section>
+
+        <section class="community-section" id="projects" aria-labelledby="projects-title">
+            <div class="section-heading">
+                <div><p class="eyebrow">Beyond the classroom</p><h2 id="projects-title">Growing through community.</h2></div>
+                <p>Learning flourishes when people, ideas, and opportunities come together.</p>
+            </div>
+            <div class="community-grid">
+                <article class="community-card community-card-learning">
+                    <div class="card-art card-art-photo"><img src="asserts/images/01.jpg" alt="Learners and educators gathered outside a school"></div>
+                    <div class="community-card-copy"><span class="card-kicker">01 / LEARNING</span><h3>Curious minds, bright ideas.</h3><p>A place where questions lead to discovery and every lesson opens a new door.</p></div>
+                </article>
+                <article class="community-card community-card-people">
+                    <div class="card-art card-art-photo"><img src="asserts/images/02-community.svg" alt="Learners standing together as a community"></div>
+                    <div class="community-card-copy"><span class="card-kicker">02 / BELONGING</span><h3>Better, side by side.</h3><p>We learn from one another and make room for every voice in our community.</p></div>
+                </article>
+                <article class="community-card community-card-growth">
+                    <div class="card-art card-art-photo"><img src="asserts/images/03.webp" alt="Healthcare workers supporting the community"></div>
+                    <div class="community-card-copy"><span class="card-kicker">03 / POSSIBILITY</span><h3>Skills for what comes next.</h3><p>Knowledge, confidence, and character help prepare learners for the future.</p></div>
+                </article>
+            </div>
+        </section>
+
+        <section class="discover-section section-wrap" id="news" aria-labelledby="discover-title">
+            <div class="discover-heading">
+                <div><p class="eyebrow">Discover Eagles Rising</p><h2 id="discover-title">A little more about us.</h2></div>
+                <a class="text-link" href="teacher-dashboard.html">Explore the learning journey <span aria-hidden="true">↗</span></a>
+            </div>
+            <div class="discover-grid">
+                <article class="discover-card discover-card-green">
+                    <span class="discover-number">01</span><span class="discover-symbol" aria-hidden="true">✳</span>
+                    <h3>Learning with purpose</h3><p>Strong foundations and meaningful learning help every student take their next step.</p>
+                </article>
+                <article class="discover-card discover-card-cream">
+                    <span class="discover-number">02</span><span class="discover-symbol" aria-hidden="true">↗</span>
+                    <h3>Growing in confidence</h3><p>We encourage learners to be thoughtful, responsible, and ready to contribute.</p>
+                </article>
+                <article class="discover-card discover-card-gold">
+                    <span class="discover-number">03</span><span class="discover-symbol" aria-hidden="true">∞</span>
+                    <h3>Connected as a community</h3><p>Families, teachers, and learners all play a part in building a brighter future.</p>
+                </article>
+            </div>
+        </section>
+
+        <section class="closing-banner" aria-labelledby="closing-title">
+            <div><p class="eyebrow">Your next chapter starts here</p><h2 id="closing-title">Come see what you can become.</h2></div>
+            <a class="button button-light" href="login.html">Visit the staff portal <span aria-hidden="true">↗</span></a>
+            <span class="closing-decoration" aria-hidden="true">✳</span>
+        </section>
+    </main>
+
+    <footer class="site-footer" id="contact">
+        <a class="footer-brand" href="#home">
+            <img src="asserts/images/images.jpg" alt="">
+            <span><strong>Eagles Rising</strong><small>High School</small></span>
+        </a>
+        <p>Knowledge is strength. Together, we rise.</p>
+        <div class="footer-links"><a href="#about">Our school</a><a href="#projects">Our community</a><a href="login.html">Staff portal</a></div>
+        <span class="footer-mark">EAGLES RISING HIGH SCHOOL <span>·</span> SOARING TOWARD EXCELLENCE</span>
+    </footer>
 </body>
 </html>

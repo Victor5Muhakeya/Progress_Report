@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#193b34">
+    <meta name="eagles-api-base" content="">
+    <meta name="description" content="Sign in to the Eagles Rising High School staff portal.">
+    <title>Staff portal | Eagles Rising High School</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/login.css">
+</head>
+<body>
+    <header class="login-site-header">
+        <a class="header-brand" href="index.html" aria-label="Return to Eagles Rising High School home">
+            <img src="asserts/images/images.jpg" alt="">
+            <span><strong>Eagles Rising</strong><small>High School</small></span>
+        </a>
+        <a class="header-back-link" href="index.html"><span aria-hidden="true">←</span> Welcome page</a>
+    </header>
+    <main class="login-page">
+        <section class="login-card" aria-labelledby="login-title">
+            <div class="login-intro">
+                <div class="intro-copy">
+                    <p class="eyebrow"><span></span> Staff portal</p>
+                    <h1 id="login-title">Welcome back.</h1>
+                    <p>Continue the work of helping every learner build knowledge, confidence, and character.</p>
+                </div>
+
+                <div class="portal-values" aria-label="Staff portal features">
+                    <article class="portal-value">
+                        <span class="value-icon value-icon-simple" aria-hidden="true">↗</span>
+                        <span><strong>Simple &amp; clear</strong><small>Everything in its place.</small></span>
+                    </article>
+                    <article class="portal-value">
+                        <span class="value-icon value-icon-purpose" aria-hidden="true">✳</span>
+                        <span><strong>Purposeful work</strong><small>Focus on every learner.</small></span>
+                    </article>
+                    <article class="portal-value">
+                        <span class="value-icon value-icon-community" aria-hidden="true">○</span>
+                        <span><strong>One community</strong><small>Growing together.</small></span>
+                    </article>
+                </div>
+            </div>
+
+            <div class="login-form-panel">
+                <div class="form-heading">
+                    <span class="form-mark" aria-hidden="true">ER</span>
+                    <p class="eyebrow">Eagles Rising</p>
+                    <h2>Sign in to your workspace</h2>
+                    <p id="formDescription">Choose your role to continue securely.</p>
+                </div>
+
+                <form class="login-form" id="loginForm" novalidate>
+                    <fieldset class="role-selector">
+                        <legend>Sign in as</legend>
+                        <label class="role-option is-selected"><input type="radio" name="role" value="administrator" checked><span>Administrator</span></label>
+                        <label class="role-option"><input type="radio" name="role" value="teacher"><span>Teacher</span></label>
+                    </fieldset>
+                    <div class="role-panel" id="administratorPanel">
+                    <div class="field">
+                        <label for="administratorEmail">Email</label>
+                        <input id="administratorEmail" name="administratorEmail" type="email" autocomplete="username" required>
+                    </div>
+                    <div class="field">
+                        <label for="administratorPassword">Password</label>
+                        <div class="password-input-wrap">
+                            <input id="administratorPassword" name="administratorPassword" type="password" autocomplete="current-password" required>
+                            <button class="password-toggle" type="button" data-password-toggle="administratorPassword" aria-label="Show password">Show</button>
+                        </div>
+                    </div>
+                    <div class="form-options">
+                        <a href="mailto:admin@eaglesrising.edu" class="help-link">Need help?</a>
+                    </div>
+                    <button class="login-button" id="loginButton" type="submit"><span class="button-label">Sign in <span aria-hidden="true">↗</span></span><span class="login-loader" aria-hidden="true"><i></i><i></i><i></i></span></button>
+                    </div>
+                    <div class="role-panel" id="teacherPanel" hidden>
+                        <div class="field">
+                            <label for="teacherEmail">Email</label>
+                            <input id="teacherEmail" name="teacherEmail" type="email" autocomplete="email" disabled>
+                        </div>
+                        <button class="login-button secondary-action" id="requestOtpButton" type="button"><span class="button-label">Send OTP</span><span class="login-loader" aria-hidden="true"><i></i><i></i><i></i></span></button>
+                        <div class="otp-panel" id="otpPanel" hidden>
+                            <div class="field">
+                                <label for="teacherOtp">One-time password</label>
+                                <input id="teacherOtp" name="teacherOtp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" disabled>
+                            </div>
+                            <div class="otp-actions">
+                                <button class="text-button" id="resendOtpButton" type="button" disabled>Resend OTP</button>
+                                <span class="otp-status" id="otpStatus">A one-time password is sent to your email.</span>
+                            </div>
+                            <button class="login-button" id="verifyOtpButton" type="button" disabled><span class="button-label">Verify OTP</span><span class="login-loader" aria-hidden="true"><i></i><i></i><i></i></span></button>
+                        </div>
+                    </div>
+                    <p class="login-message" id="loginMessage" role="alert" aria-live="polite"></p>
+                </form>
+
+                <a class="back-link" href="index.html"><span aria-hidden="true">←</span> Back to welcome page</a>
+                <p class="demo-note">Teacher access requires an active staff account.</p>
+            </div>
+        </section>
+    </main>
+    <script src="js/auth-client.js" defer></script>
+    <script src="js/login.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,809 @@
+import { Router } from "express";
+import { z } from "zod";
+import { getPool } from "../config/database.js";
+import { createAuthenticationMiddleware, createCsrfMiddleware } from "../middleware/authentication.js";
+import { validateRequest } from "../middleware/request-validation.js";
+import { createSupabaseAuthClient } from "../auth/supabase-auth.js";
+
+const dateSchema = z.iso.date().nullable().optional();
+
+function periodSchema(fields) {
+    return z.object(fields).strict().superRefine((period, context) => {
+        if (period.startsOn && period.endsOn && period.endsOn < period.startsOn) {
+            context.addIssue({
+                code: "custom",
+                path: ["endsOn"],
+                message: "End date must be on or after the start date."
+            });
+        }
+    });
+}
+
+const createYearSchema = periodSchema({
+    label: z.string().trim().min(1).max(64),
+    startsOn: dateSchema,
+    endsOn: dateSchema
+});
+const createTermSchema = periodSchema({
+    academicYearId: z.uuid(),
+    name: z.string().trim().min(1).max(64),
+    startsOn: dateSchema,
+    endsOn: dateSchema
+});
+const createSubjectSchema = z.object({
+    name: z.string().trim().min(1).max(100),
+    code: z.string().trim().min(1).max(32),
+    forms: z.array(z.number().int().min(1).max(4)).min(1).max(4)
+        .refine(forms => new Set(forms).size === forms.length, {
+            message: "Each form can be selected only once."
+        })
+}).strict();
+const studentClassSchema = z.uuid().nullable().optional().default(null);
+const studentSchema = z.object({
+    admissionNumber: z.string().trim().min(1).max(64),
+    fullName: z.string().trim().min(1).max(200),
+    gender: z.string().trim().min(1).max(32),
+    dateOfBirth: z.iso.date().nullable().optional().default(null),
+    guardianName: z.string().trim().max(120).optional().default(""),
+    guardianPhone: z.string().trim().max(64).optional().default(""),
+    classId: studentClassSchema
+}).strict();
+const activeSchema = z.object({ isActive: z.boolean() }).strict();
+const listTermsQuerySchema = z.object({
+    academicYearId: z.uuid().optional()
+}).strict();
+const periodIdParamsSchema = z.object({ id: z.uuid() }).strict();
+const teacherIdParamsSchema = z.object({ id: z.uuid() }).strict();
+const studentIdParamsSchema = z.object({ id: z.uuid() }).strict();
+const createTeacherSchema = z.object({
+    firstName: z.string().trim().min(1).max(100),
+    lastName: z.string().trim().min(1).max(100),
+    email: z.string().trim().email().max(320),
+    phone: z.string().trim().max(64).optional().default(""),
+    subjectIds: z.array(z.uuid()).min(1).max(100)
+        .refine(ids => new Set(ids).size === ids.length, {
+            message: "Each subject can be selected only once."
+        }),
+    status: z.enum(["active", "inactive"]).default("active")
+}).strict();
+
+const uniquePeriodIndexes = new Set([
+    "academic_years_label_normalized_uq",
+    "academic_years_label_key",
+    "terms_academic_year_name_normalized_uq",
+    "terms_academic_year_id_name_key"
+]);
+
+function respondWithPeriodConflict(error, response) {
+    if (error?.code === "23505" && uniquePeriodIndexes.has(error.constraint)) {
+        response.status(409).json({ error: "A record with that name already exists." });
+        return true;
+    }
+    if (error?.code === "23503") {
+        response.status(404).json({ error: "The selected academic year does not exist." });
+        return true;
+    }
+    return false;
+}
+
+async function withTransaction(pool, update, rollbackFailureMessage) {
+    const client = await pool.connect();
+    let transactionStarted = false;
+    let releaseError;
+    try {
+        await client.query("BEGIN");
+        transactionStarted = true;
+        const result = await update(client);
+        await client.query("COMMIT");
+        transactionStarted = false;
+        return result;
+    } catch (error) {
+        if (transactionStarted) {
+            try {
+                await client.query("ROLLBACK");
+            } catch (rollbackError) {
+                releaseError = rollbackError;
+                throw new AggregateError(
+                    [error, rollbackError],
+                    rollbackFailureMessage
+                );
+            }
+        }
+        throw error;
+    } finally {
+        client.release(releaseError);
+    }
+}
+
+function updateActivePeriod(pool, update) {
+    return withTransaction(pool, update, "Academic-period update failed and could not be rolled back.");
+}
+
+async function assignStudentClass(client, studentId, classId, academicYearId) {
+    const { rows: currentRows } = await client.query(`
+        SELECT id, class_id
+        FROM student_class_assignments
+        WHERE student_id = $1 AND academic_year_id = $2 AND status = 'active'
+        FOR UPDATE
+    `, [studentId, academicYearId]);
+    const current = currentRows[0];
+    if (!classId) {
+        if (current) {
+            await client.query(`
+                UPDATE student_class_assignments
+                SET status = 'transferred', ended_on = CURRENT_DATE
+                WHERE id = $1
+            `, [current.id]);
+        }
+        return;
+    }
+
+    const { rows: classRows } = await client.query(
+        "SELECT id FROM classes WHERE id = $1 AND is_active FOR SHARE",
+        [classId]
+    );
+    if (!classRows[0]) {
+        const error = new Error("Choose an active class.");
+        error.status = 422;
+        throw error;
+    }
+    if (current?.class_id === classId) return;
+    if (current) {
+        await client.query(`
+            UPDATE student_class_assignments
+            SET status = 'transferred', ended_on = CURRENT_DATE
+            WHERE id = $1
+        `, [current.id]);
+    }
+
+    const { rows: previousRows } = await client.query(`
+        SELECT id
+        FROM student_class_assignments
+        WHERE student_id = $1 AND class_id = $2 AND academic_year_id = $3
+        FOR UPDATE
+    `, [studentId, classId, academicYearId]);
+    if (previousRows[0]) {
+        await client.query(`
+            UPDATE student_class_assignments
+            SET status = 'active', started_on = CURRENT_DATE, ended_on = NULL
+            WHERE id = $1
+        `, [previousRows[0].id]);
+    } else {
+        await client.query(`
+            INSERT INTO student_class_assignments (student_id, class_id, academic_year_id)
+            VALUES ($1, $2, $3)
+        `, [studentId, classId, academicYearId]);
+    }
+}
+
+async function applyStudentClass(client, studentId, classId) {
+    const { rows: yearRows } = await client.query(`
+        SELECT id
+        FROM academic_years
+        WHERE is_active
+        LIMIT 1
+        FOR SHARE
+    `);
+    const academicYear = yearRows[0];
+    if (classId && !academicYear) {
+        const error = new Error("Set an active academic year before assigning a class.");
+        error.status = 409;
+        throw error;
+    }
+    if (academicYear) {
+        await assignStudentClass(client, studentId, classId, academicYear.id);
+    }
+}
+
+function rejectMultipleStudentClasses(request, response, next) {
+    const classValues = [request.body?.classId, request.body?.classIds, request.body?.forms];
+    if (classValues.some(value => Array.isArray(value) && value.length > 1)) {
+        return response.status(400).json({ error: "Student can only be assigned to one class." });
+    }
+    return next();
+}
+
+const dashboardStatsQuery = `
+    WITH active_year AS (
+        SELECT id, label
+        FROM academic_years
+        WHERE is_active
+        LIMIT 1
+    ),
+    active_term AS (
+        SELECT terms.id, terms.name
+        FROM terms
+        JOIN active_year ON active_year.id = terms.academic_year_id
+        WHERE terms.is_open
+        LIMIT 1
+    ),
+    assignment_progress AS (
+        SELECT assignments.id,
+               count(DISTINCT enrollments.student_id)::integer AS enrolled_count,
+               count(DISTINCT marks.student_id)
+                   FILTER (WHERE marks.status = 'submitted')::integer AS submitted_count
+        FROM teacher_subject_assignments AS assignments
+        JOIN active_year ON active_year.id = assignments.academic_year_id
+        JOIN active_term ON true
+        LEFT JOIN student_class_assignments AS enrollments
+            ON enrollments.class_id = assignments.class_id
+           AND enrollments.academic_year_id = assignments.academic_year_id
+           AND enrollments.status = 'active'
+        LEFT JOIN student_subject_marks AS marks
+            ON marks.teacher_subject_assignment_id = assignments.id
+           AND marks.student_class_assignment_id = enrollments.id
+           AND marks.term_id = active_term.id
+           AND marks.status = 'submitted'
+        WHERE assignments.is_active
+        GROUP BY assignments.id
+    )
+    SELECT
+        (SELECT count(*)::integer FROM students WHERE status = 'active') AS total_students,
+        (SELECT count(*)::integer
+         FROM teacher_profiles
+         WHERE teacher_profiles.status = 'active') AS active_teachers,
+        (SELECT count(*)::integer FROM classes WHERE is_active) AS active_classes,
+        (SELECT count(*)::integer FROM subjects WHERE is_active) AS active_subjects,
+        (SELECT label FROM active_year) AS academic_year,
+        (SELECT name FROM active_term) AS reporting_term,
+        (SELECT count(*)::integer
+         FROM assignment_progress
+         WHERE enrolled_count > 0 AND submitted_count = enrolled_count)::integer AS reports_complete,
+        (SELECT count(*)::integer
+         FROM assignment_progress
+         WHERE enrolled_count = 0 OR submitted_count < enrolled_count)::integer AS reports_pending
+`;
+
+export function createAdminRouter({
+    poolProvider = getPool,
+    appConfig = { nodeEnv: "development" }
+} = {}) {
+    const router = Router();
+    const authenticate = createAuthenticationMiddleware({
+        poolProvider,
+        nodeEnv: appConfig.nodeEnv
+    });
+    const requireCsrf = createCsrfMiddleware();
+    const supabaseAuth = createSupabaseAuthClient({
+        supabaseUrl: appConfig.supabaseUrl,
+        supabaseAnonKey: appConfig.supabaseAnonKey,
+        supabaseServiceRoleKey: appConfig.supabaseServiceRoleKey,
+        supabaseAuthRedirectUrl: appConfig.supabaseAuthRedirectUrl
+    });
+
+    async function sendTeacherEmail(email, operation) {
+        try {
+            if (operation === "resend") {
+                await supabaseAuth.sendOtp(email, { shouldCreateUser: true });
+            } else {
+                await supabaseAuth.inviteUserByEmail(email);
+            }
+            return { emailSent: true, emailError: null };
+        } catch (error) {
+            const reason = error.providerMessage || error.message || "Unknown Supabase Auth error.";
+            console.error("Supabase teacher email delivery failed.", {
+                operation,
+                status: error.status ?? null,
+                code: error.providerCode ?? null,
+                message: reason
+            });
+            return { emailSent: false, emailError: reason };
+        }
+    }
+
+    router.get("/dashboard/stats", authenticate, async (request, response) => {
+        const { rows } = await poolProvider().query(dashboardStatsQuery);
+        const row = rows[0];
+        return response.json({
+            stats: {
+                totalStudents: row.total_students,
+                activeTeachers: row.active_teachers,
+                activeClasses: row.active_classes,
+                activeSubjects: row.active_subjects,
+                academicYear: row.academic_year,
+                reportingTerm: row.reporting_term,
+                reportsComplete: row.reports_complete,
+                reportsPending: row.reports_pending
+            }
+        });
+    });
+
+    router.get("/subjects", authenticate, async (request, response) => {
+        const { rows } = await poolProvider().query(`
+            SELECT subjects.id, subjects.name, subjects.code,
+                   coalesce(
+                       json_agg(offerings.form_number ORDER BY offerings.form_number)
+                           FILTER (WHERE offerings.form_number IS NOT NULL),
+                       '[]'::json
+                   ) AS forms,
+                   subjects.is_active AS "isActive"
+            FROM subjects
+            LEFT JOIN subject_form_offerings AS offerings
+                ON offerings.subject_id = subjects.id
+            WHERE subjects.is_active
+            GROUP BY subjects.id
+            ORDER BY subjects.name
+        `);
+        return response.json({ subjects: rows });
+    });
+
+    router.post("/subjects", authenticate, requireCsrf,
+        validateRequest({ body: createSubjectSchema }),
+        async (request, response) => {
+            const { name, code, forms } = request.validated.body;
+            const pool = poolProvider();
+            const client = await pool.connect();
+            let transactionStarted = false;
+            let releaseError;
+            try {
+                await client.query("BEGIN");
+                transactionStarted = true;
+                const { rows } = await client.query(`
+                    INSERT INTO subjects (name, code, is_active)
+                    VALUES ($1, $2, true)
+                    RETURNING id, name, code, is_active AS "isActive"
+                `, [name, code]);
+                const subject = rows[0];
+                await client.query(`
+                    INSERT INTO subject_form_offerings (subject_id, form_number)
+                    SELECT $1, selected.form_number
+                    FROM unnest($2::smallint[]) AS selected(form_number)
+                `, [subject.id, forms]);
+                await client.query("COMMIT");
+                transactionStarted = false;
+                return response.status(201).json({
+                    subject: { ...subject, forms }
+                });
+            } catch (error) {
+                if (transactionStarted) {
+                    try {
+                        await client.query("ROLLBACK");
+                    } catch (rollbackError) {
+                        releaseError = rollbackError;
+                        throw new AggregateError(
+                            [error, rollbackError],
+                            "Subject creation failed and could not be rolled back."
+                        );
+                    }
+                }
+                if (error?.code === "23505" &&
+                    ["subjects_name_key", "subjects_code_uq"].includes(error.constraint)) {
+                    return response.status(409).json({
+                        error: error.constraint === "subjects_code_uq"
+                            ? "A subject already uses this code."
+                            : "A subject with this name already exists."
+                    });
+                }
+                throw error;
+            } finally {
+                client.release(releaseError);
+            }
+        }
+    );
+
+    router.get("/teachers", authenticate, async (request, response) => {
+        const { rows } = await poolProvider().query(`
+            WITH active_period AS (
+                SELECT years.id AS academic_year_id, terms.id AS term_id
+                FROM academic_years AS years
+                JOIN terms ON terms.academic_year_id = years.id
+                WHERE years.is_active AND terms.is_open
+                LIMIT 1
+            )
+            SELECT profiles.id, profiles.first_name AS "firstName",
+                   profiles.last_name AS "lastName",
+                   profiles.first_name || ' ' || coalesce(profiles.last_name, '') AS "fullName",
+                   profiles.email, profiles.phone, profiles.staff_id AS "staffId",
+                   profiles.status, profiles.created_at AS "createdAt",
+                   coalesce(assigned.subjects, '[]'::json) AS subjects
+            FROM teacher_profiles AS profiles
+            LEFT JOIN LATERAL (
+                SELECT json_agg(
+                    json_build_object('id', subjects.id, 'name', subjects.name)
+                    ORDER BY subjects.name
+                ) AS subjects
+                FROM teacher_subject_assignments AS assignments
+                JOIN subjects ON subjects.id = assignments.subject_id
+                JOIN active_period
+                  ON active_period.academic_year_id = assignments.academic_year_id
+                 AND active_period.term_id = assignments.term_id
+                WHERE assignments.teacher_id = profiles.id
+                  AND assignments.is_active
+            ) AS assigned ON true
+            ORDER BY profiles.created_at DESC, profiles.last_name, profiles.first_name
+        `);
+        return response.json({ teachers: rows });
+    });
+
+    router.post("/teachers", authenticate, requireCsrf,
+        validateRequest({ body: createTeacherSchema }),
+        async (request, response) => {
+            const input = request.validated.body;
+            const email = input.email.toLowerCase();
+            const fullName = `${input.firstName} ${input.lastName}`;
+            let teacher;
+            try {
+                teacher = await updateActivePeriod(poolProvider(), async client => {
+                    const { rows: periodRows } = await client.query(`
+                        SELECT years.id AS academic_year_id, terms.id AS term_id
+                        FROM academic_years AS years
+                        JOIN terms ON terms.academic_year_id = years.id
+                        WHERE years.is_active AND terms.is_open
+                        LIMIT 1
+                        FOR SHARE OF years, terms
+                    `);
+                    const period = periodRows[0];
+                    if (!period) {
+                        const error = new Error("Set an active academic year and term before adding teachers.");
+                        error.status = 409;
+                        throw error;
+                    }
+
+                    const { rows: subjectRows } = await client.query(`
+                        SELECT id
+                        FROM subjects
+                        WHERE id = ANY($1::uuid[]) AND is_active
+                    `, [input.subjectIds]);
+                    if (subjectRows.length !== input.subjectIds.length) {
+                        const error = new Error("Choose active subjects from the school catalogue.");
+                        error.status = 422;
+                        throw error;
+                    }
+
+                    const { rows: userRows } = await client.query(`
+                        INSERT INTO users (email, role, is_active, display_name)
+                        VALUES ($1, 'teacher', $2, $3)
+                        RETURNING id
+                    `, [email, input.status === "active", fullName]);
+                    const { rows: profileRows } = await client.query(`
+                        INSERT INTO teacher_profiles
+                            (user_id, full_name, first_name, last_name, email, phone, status)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7)
+                        RETURNING id, first_name AS "firstName", last_name AS "lastName",
+                                  email, phone, staff_id AS "staffId", status,
+                                  created_at AS "createdAt"
+                    `, [
+                        userRows[0].id,
+                        fullName,
+                        input.firstName,
+                        input.lastName,
+                        email,
+                        input.phone || null,
+                        input.status
+                    ]);
+                    await client.query(`
+                        INSERT INTO teacher_subject_assignments
+                            (teacher_id, class_id, subject_id, academic_year_id, term_id)
+                        SELECT $1, NULL, selected.subject_id, $2, $3
+                        FROM unnest($4::uuid[]) AS selected(subject_id)
+                    `, [
+                        profileRows[0].id,
+                        period.academic_year_id,
+                        period.term_id,
+                        input.subjectIds
+                    ]);
+                    return profileRows[0];
+                });
+            } catch (error) {
+                if ([409, 422].includes(error.status)) {
+                    return response.status(error.status).json({ error: error.message });
+                }
+                if (error?.code === "23505" &&
+                    ["users_email_lower_uq", "teacher_profiles_email_lower_uq"].includes(error.constraint)) {
+                    return response.status(409).json({ error: "A teacher already uses this email address." });
+                }
+                throw error;
+            }
+
+            const emailDelivery = await sendTeacherEmail(email, "invite");
+            return response.status(201).json({
+                message: emailDelivery.emailSent ? "Teacher created and invite email sent." : "Teacher created.",
+                teacher,
+                ...emailDelivery
+            });
+        }
+    );
+
+    router.post("/teachers/:id/resend-invite", authenticate, requireCsrf,
+        validateRequest({ params: teacherIdParamsSchema }),
+        async (request, response) => {
+            const { rows } = await poolProvider().query(`
+                SELECT id, email
+                FROM teacher_profiles
+                WHERE id = $1
+                LIMIT 1
+            `, [request.validated.params.id]);
+            const teacher = rows[0];
+            if (!teacher) return response.status(404).json({ error: "Teacher not found." });
+            const emailDelivery = await sendTeacherEmail(teacher.email, "resend");
+            return response.json({
+                message: emailDelivery.emailSent ? "OTP email sent." : "OTP email could not be sent.",
+                ...emailDelivery
+            });
+        }
+    );
+
+    router.get("/students", authenticate, async (request, response) => {
+        const { rows } = await poolProvider().query(`
+            WITH active_year AS (
+                SELECT id
+                FROM academic_years
+                WHERE is_active
+                LIMIT 1
+            )
+            SELECT students.id,
+                   students.admission_number AS "admissionNumber",
+                   students.full_name AS "fullName",
+                   students.gender,
+                   students.date_of_birth AS "dateOfBirth",
+                   students.guardian_name AS "guardianName",
+                   students.guardian_phone AS "guardianPhone",
+                   students.status,
+                   classes.id AS "classId",
+                   classes.name AS "className",
+                   classes.form_number AS "formNumber",
+                   classes.stream
+            FROM students
+            LEFT JOIN active_year ON true
+            LEFT JOIN student_class_assignments AS assignments
+                ON assignments.student_id = students.id
+               AND assignments.academic_year_id = active_year.id
+               AND assignments.status = 'active'
+            LEFT JOIN classes ON classes.id = assignments.class_id
+            ORDER BY students.created_at DESC, students.full_name, students.id
+        `);
+        return response.json({ students: rows });
+    });
+
+    router.get("/classes", authenticate, async (request, response) => {
+        const { rows } = await poolProvider().query(`
+            SELECT id, name, form_number AS "formNumber", stream
+            FROM classes
+            WHERE is_active
+            ORDER BY form_number, stream, name, id
+        `);
+        return response.json({ classes: rows });
+    });
+
+    router.post("/students", authenticate, requireCsrf, rejectMultipleStudentClasses,
+        validateRequest({ body: studentSchema }),
+        async (request, response) => {
+            const input = request.validated.body;
+            try {
+                const student = await withTransaction(
+                    poolProvider(),
+                    async client => {
+                        const { rows } = await client.query(`
+                            INSERT INTO students
+                                (admission_number, full_name, gender, date_of_birth,
+                                 guardian_name, guardian_phone, status)
+                            VALUES ($1, $2, $3, $4, $5, $6, 'active')
+                            RETURNING id, admission_number AS "admissionNumber",
+                                      full_name AS "fullName", gender,
+                                      date_of_birth AS "dateOfBirth",
+                                      guardian_name AS "guardianName",
+                                      guardian_phone AS "guardianPhone",
+                                      status
+                        `, [
+                            input.admissionNumber,
+                            input.fullName,
+                            input.gender,
+                            input.dateOfBirth,
+                            input.guardianName || null,
+                            input.guardianPhone || null
+                        ]);
+                        await applyStudentClass(client, rows[0].id, input.classId);
+                        return rows[0];
+                    },
+                    "Student creation failed and could not be rolled back."
+                );
+                return response.status(201).json({ student });
+            } catch (error) {
+                if ([409, 422].includes(error.status)) {
+                    return response.status(error.status).json({ error: error.message });
+                }
+                if (error?.code === "23505" && error.constraint === "students_admission_number_key") {
+                    return response.status(409).json({ error: "A student already uses this admission number." });
+                }
+                throw error;
+            }
+        }
+    );
+
+    router.put("/students/:id", authenticate, requireCsrf, rejectMultipleStudentClasses,
+        validateRequest({ params: studentIdParamsSchema, body: studentSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const input = request.validated.body;
+            try {
+                const student = await withTransaction(
+                    poolProvider(),
+                    async client => {
+                        const { rows } = await client.query(`
+                            UPDATE students
+                            SET admission_number = $2,
+                                full_name = $3,
+                                gender = $4,
+                                date_of_birth = $5,
+                                guardian_name = $6,
+                                guardian_phone = $7,
+                                updated_at = now()
+                            WHERE id = $1
+                            RETURNING id, admission_number AS "admissionNumber",
+                                      full_name AS "fullName", gender,
+                                      date_of_birth AS "dateOfBirth",
+                                      guardian_name AS "guardianName",
+                                      guardian_phone AS "guardianPhone",
+                                      status
+                        `, [
+                            id,
+                            input.admissionNumber,
+                            input.fullName,
+                            input.gender,
+                            input.dateOfBirth,
+                            input.guardianName || null,
+                            input.guardianPhone || null
+                        ]);
+                        if (!rows[0]) return undefined;
+                        await applyStudentClass(client, id, input.classId);
+                        return rows[0];
+                    },
+                    "Student update failed and could not be rolled back."
+                );
+                if (!student) return response.status(404).json({ error: "Student not found." });
+                return response.json({ student });
+            } catch (error) {
+                if ([409, 422].includes(error.status)) {
+                    return response.status(error.status).json({ error: error.message });
+                }
+                if (error?.code === "23505" && error.constraint === "students_admission_number_key") {
+                    return response.status(409).json({ error: "A student already uses this admission number." });
+                }
+                throw error;
+            }
+        }
+    );
+
+    router.get("/academic-years", authenticate, async (request, response) => {
+        const { rows } = await poolProvider().query(`
+            SELECT id, label, starts_on AS "startsOn", ends_on AS "endsOn",
+                   is_active AS "isActive", created_at AS "createdAt"
+            FROM academic_years
+            ORDER BY starts_on NULLS LAST, label, id
+        `);
+        return response.json({ academicYears: rows });
+    });
+
+    router.post("/academic-years", authenticate, requireCsrf,
+        validateRequest({ body: createYearSchema }),
+        async (request, response) => {
+            const { label, startsOn, endsOn } = request.validated.body;
+            try {
+                const { rows } = await poolProvider().query(`
+                    INSERT INTO academic_years (label, starts_on, ends_on, is_active)
+                    VALUES ($1, $2, $3, false)
+                    RETURNING id, label, starts_on AS "startsOn", ends_on AS "endsOn",
+                              is_active AS "isActive", created_at AS "createdAt"
+                `, [label, startsOn ?? null, endsOn ?? null]);
+                return response.status(201).json({ academicYear: rows[0] });
+            } catch (error) {
+                if (respondWithPeriodConflict(error, response)) return;
+                throw error;
+            }
+        }
+    );
+
+    router.patch("/academic-years/:id/active", authenticate, requireCsrf,
+        validateRequest({ params: periodIdParamsSchema, body: activeSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const { isActive } = request.validated.body;
+            try {
+                const year = await updateActivePeriod(poolProvider(), async client => {
+                    const { rows: targetRows } = await client.query(
+                        "SELECT id FROM academic_years WHERE id = $1 FOR UPDATE",
+                        [id]
+                    );
+                    if (!targetRows[0]) return undefined;
+                    if (isActive) {
+                        await client.query(
+                            "UPDATE academic_years SET is_active = false WHERE is_active AND id <> $1",
+                            [id]
+                        );
+                    }
+                    const { rows } = await client.query(`
+                        UPDATE academic_years
+                        SET is_active = $2
+                        WHERE id = $1
+                        RETURNING id, label, starts_on AS "startsOn", ends_on AS "endsOn",
+                                  is_active AS "isActive", created_at AS "createdAt"
+                    `, [id, isActive]);
+                    return rows[0];
+                });
+                if (!year) return response.status(404).json({ error: "Academic year not found." });
+                return response.json({ academicYear: year });
+            } catch (error) {
+                if (respondWithPeriodConflict(error, response)) return;
+                throw error;
+            }
+        }
+    );
+
+    router.get("/terms", authenticate,
+        validateRequest({ query: listTermsQuerySchema }),
+        async (request, response) => {
+            const yearId = request.validated.query.academicYearId;
+            const { rows } = await poolProvider().query(`
+                SELECT id, academic_year_id AS "academicYearId", name,
+                       starts_on AS "startsOn", ends_on AS "endsOn",
+                       is_open AS "isActive", created_at AS "createdAt"
+                FROM terms
+                WHERE ($1::uuid IS NULL OR academic_year_id = $1)
+                ORDER BY academic_year_id, starts_on NULLS LAST, name, id
+            `, [yearId ?? null]);
+            return response.json({ terms: rows });
+        }
+    );
+
+    router.post("/terms", authenticate, requireCsrf,
+        validateRequest({ body: createTermSchema }),
+        async (request, response) => {
+            const { academicYearId, name, startsOn, endsOn } = request.validated.body;
+            try {
+                const { rows } = await poolProvider().query(`
+                    INSERT INTO terms (academic_year_id, name, starts_on, ends_on, is_open)
+                    VALUES ($1, $2, $3, $4, false)
+                    RETURNING id, academic_year_id AS "academicYearId", name,
+                              starts_on AS "startsOn", ends_on AS "endsOn",
+                              is_open AS "isActive", created_at AS "createdAt"
+                `, [academicYearId, name, startsOn ?? null, endsOn ?? null]);
+                return response.status(201).json({ term: rows[0] });
+            } catch (error) {
+                if (respondWithPeriodConflict(error, response)) return;
+                throw error;
+            }
+        }
+    );
+
+    router.patch("/terms/:id/active", authenticate, requireCsrf,
+        validateRequest({ params: periodIdParamsSchema, body: activeSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const { isActive } = request.validated.body;
+            try {
+                const term = await updateActivePeriod(poolProvider(), async client => {
+                    const { rows: targetRows } = await client.query(
+                        "SELECT academic_year_id FROM terms WHERE id = $1",
+                        [id]
+                    );
+                    const target = targetRows[0];
+                    if (!target) return undefined;
+                    if (isActive) {
+                        await client.query(
+                            "UPDATE terms SET is_open = false WHERE academic_year_id = $1 AND is_open AND id <> $2",
+                            [target.academic_year_id, id]
+                        );
+                    }
+                    const { rows } = await client.query(`
+                        UPDATE terms
+                        SET is_open = $2
+                        WHERE id = $1
+                        RETURNING id, academic_year_id AS "academicYearId", name,
+                                  starts_on AS "startsOn", ends_on AS "endsOn",
+                                  is_open AS "isActive", created_at AS "createdAt"
+                    `, [id, isActive]);
+                    return rows[0];
+                });
+                if (!term) return response.status(404).json({ error: "Term not found." });
+                return response.json({ term });
+            } catch (error) {
+                if (respondWithPeriodConflict(error, response)) return;
+                throw error;
+            }
+        }
+    );
+
+    return router;
+}
+
+export default createAdminRouter();

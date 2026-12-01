@@ -9,9 +9,16 @@
   "scripts": {
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
-    "db:migrate": "node scripts/migrate.js"
+    "db:migrate": "node scripts/migrate.js",
+    "db:provision-admin": "node scripts/provision-admin.js",
+    "db:install-provisioning-function": "node scripts/install-provisioning-function.js",
+    "test": "npm run test:unit",
+    "test:unit": "node --test test/stage1.test.js test/stage2-database-foundation.test.js test/migration-runner.test.js test/provision-admin.test.js test/provisioning-function.test.js test/install-provisioning-function.test.js test/local-postgres-policy.test.js test/authentication.test.js test/academic-periods.test.js test/teacher-workflows.test.js",
+    "test:integration:stage2": "node --test test/stage2-postgres.integration.test.js",
+    "test:integration:provision-admin": "node --test test/provision-admin-postgres.integration.test.js"
   },
   "dependencies": {
+    "argon2": "^0.45.2",
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",
     "express": "^5.1.0",

@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#f2f5f0">
+    <meta name="eagles-api-base" content="">
     <title>Eagles Rising High School</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,7 +15,7 @@
     <div class="report-app">
         <aside class="report-sidebar" id="reportSidebar" aria-label="Teacher workspace navigation">
             <a class="report-sidebar-brand" href="teacher-dashboard.html">
-                <img src="images.jpg" alt="" class="report-sidebar-logo">
+                <img src="asserts/images/images.jpg" alt="" class="report-sidebar-logo">
                 <span><strong>Eagles Rising</strong><small>Teacher workspace</small></span>
             </a>
             <div class="report-sidebar-label">Workspace</div>
@@ -27,7 +28,7 @@
                 <a class="report-nav-link" href="teacher-dashboard.html#progress"><span aria-hidden="true">✓</span>Submission Progress</a>
                 <a class="report-nav-link logout-link" href="teacher-dashboard.html#logout"><span aria-hidden="true">↪</span>Logout</a>
             </nav>
-            <div class="report-sidebar-footer">Eagles Rising High School · Demo workspace</div>
+            <div class="report-sidebar-footer">Eagles Rising High School · Teacher workspace</div>
         </aside>
         <button class="sidebar-scrim" id="sidebarScrim" type="button" aria-label="Close navigation" hidden></button>
 
@@ -36,8 +37,7 @@
                 <button class="menu-button" id="menuButton" type="button" aria-label="Open navigation" aria-controls="reportSidebar" aria-expanded="false">☰</button>
                 <div class="page-title"><strong>Enter Results</strong><small>Eagles Rising High School</small></div>
                 <div class="top-actions">
-                    <span class="save-state" id="saveState" aria-live="polite">Saved on this device</span>
-                    <button class="button button-quiet" id="resetButton" type="button" title="Clear the form and start a new report">Start fresh</button>
+                    <span class="save-state" id="saveState" aria-live="polite">Choose a learner to load results.</span>
                     <button class="button button-light" id="printButton" type="button" title="Print or save as PDF">Print report</button>
                 </div>
             </header>
@@ -45,15 +45,16 @@
             <main class="workspace">
                 <section class="editor" aria-labelledby="editorTitle">
                     <h1 class="editor-heading" id="editorTitle">Build a report</h1>
-                    <p class="editor-subtitle">Enter the learner's details and results. The report updates as you type.</p>
+                    <p class="editor-subtitle">Select a learner to view all results and edit only your assigned subjects.</p>
+                    <p class="form-error" id="reportError" role="alert"></p>
 
                     <section class="editor-section">
                         <h2 class="section-title">School &amp; term</h2>
                         <div class="field-grid">
                             <div class="field field-wide"><label for="schoolName">School name</label><input id="schoolName" data-field="schoolName"></div>
                             <div class="field"><label for="reportType">Report</label><select id="reportType" data-field="reportType"><option>Mid-term results</option><option>End-of-term results</option><option>Progress report</option><option>Examination results</option></select></div>
-                            <div class="field"><label for="term">Term</label><input id="term" data-field="term" placeholder="Term 1"></div>
-                            <div class="field"><label for="academicYear">Academic year</label><input id="academicYear" data-field="academicYear" placeholder="2026 / 2027"></div>
+                            <div class="field"><label for="term">Term</label><input id="term" readonly></div>
+                            <div class="field"><label for="academicYear">Academic year</label><input id="academicYear" readonly></div>
                             <div class="field"><label for="issueDate">Date issued</label><input id="issueDate" data-field="issueDate" type="date"></div>
                         </div>
                     </section>
@@ -61,9 +62,9 @@
                     <section class="editor-section">
                         <h2 class="section-title">Learner details</h2>
                         <div class="field-grid">
-                            <div class="field field-wide"><label for="studentName">Full name</label><input id="studentName" data-field="studentName" placeholder="Learner's full name"></div>
-                            <div class="field"><label for="studentId">Admission number</label><input id="studentId" data-field="studentId" placeholder="e.g. 0247"></div>
-                            <div class="field"><label for="className">Class / stream</label><select id="className" data-field="className"><option value="">Select a form</option><option value="FORM 1">FORM 1</option><option value="FORM 2">FORM 2</option><option value="FORM 3">FORM 3</option><option value="FORM 4">FORM 4</option></select></div>
+                            <div class="field field-wide"><label for="studentName">Full name</label><select id="studentName" required><option value="">Loading learners…</option></select></div>
+                            <div class="field"><label for="studentId">Admission number</label><input id="studentId" readonly></div>
+                            <div class="field"><label for="className">Class / stream</label><input id="className" readonly></div>
                             <div class="field"><label for="classPosition">Overall class position</label><input id="classPosition" data-field="classPosition" placeholder="e.g. 4 / 32"></div>
                             <div class="field"><label for="status">Status</label><input id="status" readonly aria-live="polite" placeholder="Enter marks to calculate"></div>
                         </div>
@@ -74,18 +75,16 @@
                         <div class="subject-edit-row subject-edit-head" aria-hidden="true"><span>Subject</span><span>Score</span><span>Position</span><span>Remark</span><span></span></div>
                         <div class="subject-editor" id="subjectEditor"></div>
                         <div class="editor-footer">
-                            <button class="text-button" id="addSubject" type="button">+ Add subject</button>
-                            <button class="text-button" id="saveClassRecord" type="button">Save learner to class</button>
-                            <a class="text-button" id="classAnalysis" href="analysis.html" target="_blank" rel="noopener">Class analysis</a>
+                            <button class="button button-light" id="saveResults" type="button" disabled>Save assigned results</button>
                         </div>
-                        <p class="editor-help">Enter each score as a percentage from 0 to 100. Save each learner's results to build class analysis.</p>
+                        <p class="editor-help">Only subjects assigned to you for the active term can be edited. The report preview includes all subjects.</p>
                     </section>
 
                     <section class="editor-section">
                         <h2 class="section-title">Teacher's comments</h2>
                         <div class="field-grid">
                             <div class="field field-wide"><label for="teacherComment">Class teacher's remarks</label><textarea id="teacherComment" data-field="teacherComment" placeholder="Comment on progress, strengths, and next steps..."></textarea></div>
-                            <div class="field"><label for="teacherName">Class teacher</label><input id="teacherName" data-field="teacherName" placeholder="Teacher's name"></div>
+                            <div class="field"><label for="teacherName">Class teacher</label><input id="teacherName" data-field="teacherName" readonly></div>
                             <div class="field"><label for="headComment">Principal's remarks</label><input id="headComment" data-field="headComment" placeholder="Optional comment"></div>
                         </div>
                     </section>
@@ -95,7 +94,7 @@
                     <div class="preview-bar"><span class="preview-label">Report preview</span><span class="preview-note">A4 print layout</span></div>
                     <article class="report" id="report">
                         <header class="report-header">
-                            <img class="seal school-logo" src="images.jpg" alt="Eagles Rising High School logo">
+                            <img class="seal school-logo" src="asserts/images/images.jpg" alt="Eagles Rising High School logo">
                             <div>
                                 <h2 class="report-school" id="previewSchool"></h2>
                                 <p class="report-address">Soaring Towards Excellence</p>
@@ -175,6 +174,7 @@
         </div>
     </div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="js/auth-client.js" defer></script>
     <script src="js/report.js" defer></script>
 </body>
 </html>

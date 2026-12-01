@@ -4,19 +4,21 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#193b34">
+    <meta name="eagles-api-base" content="">
     <meta name="description" content="Teacher workspace for Eagles Rising High School.">
     <title>Teacher workspace | Eagles Rising High School</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/teacher-dashboard.css">
+    <script src="js/auth-client.js" defer></script>
     <script src="js/teacher-dashboard.js" defer></script>
 </head>
 <body>
     <div class="app-shell">
         <aside class="sidebar" id="sidebar" aria-label="Teacher workspace navigation">
             <a class="brand" href="teacher-dashboard.html" aria-label="Eagles Rising teacher workspace home">
-                <img src="images.jpg" alt="" class="brand-logo">
+                <img src="asserts/images/images.jpg" alt="" class="brand-logo">
                 <span><strong>Eagles Rising</strong><small>Teacher workspace</small></span>
             </a>
             <div class="sidebar-label">Workspace</div>
@@ -30,7 +32,7 @@
                 <button class="nav-link logout-link" type="button" data-view="logout"><span class="nav-icon" aria-hidden="true">↪</span>Logout</button>
             </nav>
             <div class="sidebar-bottom">
-                <p>Teacher workspace · Demo data</p>
+                <p>Live teacher workspace</p>
             </div>
         </aside>
         <button class="sidebar-scrim" id="sidebarScrim" type="button" aria-label="Close navigation" hidden></button>
@@ -54,7 +56,7 @@
             <main class="content" id="content" tabindex="-1"></main>
             <footer class="page-footer">
                 <span>Eagles Rising High School · Teacher workspace</span>
-                <span>Sample data for demonstration — not connected to login or school records.</span>
+                <span>Teacher assignments and reporting periods are loaded from the school database.</span>
             </footer>
         </div>
     </div>

@@ -2,7 +2,8 @@ import "dotenv/config";
 
 const developmentOrigins = [
     "http://localhost:5501",
-    "http://127.0.0.1:5501"
+    "http://127.0.0.1:5501",
+    "http://[::1]:5501"
 ];
 
 export function validateDatabaseUrl(value) {
@@ -83,6 +84,76 @@ function parseFrontendOrigins(value, nodeEnv) {
     return [...new Set(validOrigins)];
 }
 
+function parseSupabaseConfig(environment) {
+    const rawUrl = environment.SUPABASE_URL;
+    const rawAnonKey = environment.SUPABASE_ANON_KEY;
+    const rawServiceRoleKey = environment.SUPABASE_SERVICE_ROLE_KEY;
+    const rawAuthRedirectUrl = environment.SUPABASE_AUTH_REDIRECT_URL;
+    if ([rawUrl, rawAnonKey, rawServiceRoleKey, rawAuthRedirectUrl].every(value => value === undefined)) {
+        return {
+            supabaseUrl: undefined,
+            supabaseAnonKey: undefined,
+            supabaseServiceRoleKey: undefined,
+            supabaseAuthRedirectUrl: undefined
+        };
+    }
+    if (typeof rawUrl !== "string" || typeof rawAnonKey !== "string" ||
+        rawUrl.trim() !== rawUrl || rawAnonKey.trim() !== rawAnonKey ||
+        rawUrl.length === 0 || rawAnonKey.length === 0) {
+        throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY must both be configured.");
+    }
+    if (rawServiceRoleKey !== undefined &&
+        (typeof rawServiceRoleKey !== "string" || rawServiceRoleKey.trim() !== rawServiceRoleKey ||
+            rawServiceRoleKey.length === 0)) {
+        throw new Error("SUPABASE_SERVICE_ROLE_KEY must be a non-empty server-side secret.");
+    }
+
+    let url;
+    try {
+        url = new URL(rawUrl);
+    } catch {
+        throw new Error("SUPABASE_URL must be an HTTPS project origin.");
+    }
+    const isLocalHttp = url.protocol === "http:" &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((!isLocalHttp && url.protocol !== "https:") ||
+        !url.hostname ||
+        url.username ||
+        url.password ||
+        !["", "/"].includes(url.pathname) ||
+        url.search ||
+        url.hash) {
+        throw new Error("SUPABASE_URL must be an HTTPS project origin.");
+    }
+
+    let authRedirectUrl;
+    if (rawAuthRedirectUrl !== undefined) {
+        if (typeof rawAuthRedirectUrl !== "string" || rawAuthRedirectUrl.trim() !== rawAuthRedirectUrl) {
+            throw new Error("SUPABASE_AUTH_REDIRECT_URL must be an absolute HTTP/HTTPS URL.");
+        }
+        try {
+            authRedirectUrl = new URL(rawAuthRedirectUrl);
+        } catch {
+            throw new Error("SUPABASE_AUTH_REDIRECT_URL must be an absolute HTTP/HTTPS URL.");
+        }
+        const isLocalRedirect = authRedirectUrl.protocol === "http:" &&
+            ["localhost", "127.0.0.1", "[::1]"].includes(authRedirectUrl.hostname);
+        if ((!isLocalRedirect && authRedirectUrl.protocol !== "https:") ||
+            !authRedirectUrl.hostname ||
+            authRedirectUrl.username ||
+            authRedirectUrl.password) {
+            throw new Error("SUPABASE_AUTH_REDIRECT_URL must be an absolute HTTP/HTTPS URL.");
+        }
+    }
+
+    return {
+        supabaseUrl: url.origin,
+        supabaseAnonKey: rawAnonKey,
+        supabaseServiceRoleKey: rawServiceRoleKey,
+        supabaseAuthRedirectUrl: authRedirectUrl?.toString()
+    };
+}
+
 export function parseEnv(environment = {}) {
     const nodeEnv = environment.NODE_ENV ?? "development";
     if (!["development", "test", "production"].includes(nodeEnv)) {
@@ -104,7 +175,8 @@ export function parseEnv(environment = {}) {
         nodeEnv,
         port,
         databaseUrl: rawDatabaseUrl,
-        frontendOrigins: parseFrontendOrigins(environment.FRONTEND_ORIGINS, nodeEnv)
+        frontendOrigins: parseFrontendOrigins(environment.FRONTEND_ORIGINS, nodeEnv),
+        ...parseSupabaseConfig(environment)
     };
 }
 

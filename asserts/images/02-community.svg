@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" role="img" aria-labelledby="title desc">
+  <title id="title">Eagles Rising community</title>
+  <desc id="desc">An illustrated group of learners standing together beneath a rising sun.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#e8f1e7"/>
+      <stop offset="1" stop-color="#c8dfd0"/>
+    </linearGradient>
+    <linearGradient id="ground" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#315c50"/>
+      <stop offset="1" stop-color="#6f987a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="720" fill="url(#sky)"/>
+  <circle cx="936" cy="166" r="96" fill="#f3cb69" opacity=".92"/>
+  <path d="M0 430c180-105 320-102 500-12 180 91 351 83 700-49v351H0Z" fill="#9dbb9f"/>
+  <path d="M0 522c182-69 329-45 497 30 192 86 399 74 703-40v208H0Z" fill="url(#ground)"/>
+  <path d="M196 470h808" stroke="#f3cb69" stroke-width="8" stroke-linecap="round" opacity=".8"/>
+  <g stroke="#fffefa" stroke-width="7" stroke-linejoin="round">
+    <g transform="translate(218 320)">
+      <circle cx="78" cy="42" r="31" fill="#c89d50"/><path d="M31 178c0-54 21-87 47-87s47 33 47 87Z" fill="#315c50"/><path d="m42 108-43 63m79-63 42 63" fill="none" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(405 283)">
+      <circle cx="84" cy="45" r="35" fill="#8f654d"/><path d="M29 195c0-63 25-102 55-102s55 39 55 102Z" fill="#c89d50"/><path d="m45 126-52 78m91-78 52 78" fill="none" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(603 300)">
+      <circle cx="82" cy="43" r="33" fill="#a87858"/><path d="M29 187c0-59 24-96 53-96s53 37 53 96Z" fill="#e8eee3"/><path d="m45 120-50 76m90-76 50 76" fill="none" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(810 278)">
+      <circle cx="84" cy="45" r="35" fill="#c89d50"/><path d="M27 197c0-64 26-104 57-104s57 40 57 104Z" fill="#315c50"/><path d="m45 126-54 80m96-80 54 80" fill="none" stroke-linecap="round"/>
+    </g>
+  </g>
+  <path d="M270 228c46-40 88-40 126 0m374 4c42-37 82-37 120 0" fill="none" stroke="#fffefa" stroke-width="8" stroke-linecap="round" opacity=".78"/>
+  <text x="600" y="650" text-anchor="middle" fill="#fffefa" font-family="Arial, sans-serif" font-size="25" font-weight="700" letter-spacing="5">BETTER, SIDE BY SIDE</text>
+</svg>
