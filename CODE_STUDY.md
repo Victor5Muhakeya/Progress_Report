@@ -2,24 +2,11 @@
 
 ## 1. Purpose and Executive Summary
 
-This repository is a frontend demonstration for an Eagles Rising High School progress-reporting system, accompanied by a PostgreSQL-backed API foundation and administrator authentication.
+This repository contains the Eagles Rising High School progress-reporting application, with a vanilla HTML/JavaScript frontend and a PostgreSQL-backed API.
 
-The administrator dashboard now reads its authenticated account and overview statistics from the API; its charts and management records remain browser demonstrations. Other frontend pages remain standalone demonstrations:
+Administrative records, teacher assignments, student placements, academic periods, dashboard statistics, and performance results are read from authenticated APIs. The analysis page filters saved database results; it does not seed or persist sample records in browser storage.
 
-- An administrator dashboard manages demonstration records in browser storage.
-- A teacher dashboard displays demonstration assignments, enrollments, and marks.
-- A report editor creates a print-ready learner report and can save learner results to browser storage.
-- A class analysis page reads those saved results and produces charts and tables.
-
-The backend is the source for administrator login/session identity and overview statistics. It also provides configuration, CORS, a health endpoint, PostgreSQL connection setup, and database migrations. It does not yet expose CRUD routes for teachers, students, classes, subjects, marks, reports, or analysis.
-
-This means the present system must be understood as two separately implemented halves:
-
-1. **Mixed administrator dashboard:** authenticated backend identity/statistics alongside browser-only demo records and calculations.
-2. **Other browser demos:** local state, calculations, and local reports.
-3. **Backend foundation:** secure database/configuration patterns and a relational model awaiting the remaining application routes.
-
-The next step is to define and implement the remaining API contracts and PostgreSQL-backed reads/mutations, then replace the demo data across the frontend.
+Sections 8–17 preserve historical infrastructure-review findings and roadmap notes from before these API-backed workflows were added. When those sections conflict with current behavior, the source files and sections 1–7 are authoritative.
 
 ## 2. Repository Map
 
@@ -27,10 +14,10 @@ The next step is to define and implement the remaining API contracts and Postgre
 
 | Surface | File | Responsibility |
 |---|---|---|
-| Administrator dashboard | `admin-dashboard.html`, `css/admin-dashboard.css`, `js/admin-data.js`, `js/admin-dashboard.js` | CRUD-style demonstration management, periods, assignments, marks, charts, reports/completion, audit, and settings |
-| Teacher dashboard | `teacher-dashboard.html`, `css/teacher-dashboard.css`, `js/teacher-dashboard.js` | Demonstration teacher profile, classes, subjects, progress, and logout states |
-| Report editor | `reports.html`, `css/report.css`, `js/report.js` | Report fields, live preview, print layout, subject marks, local report persistence, and class-result export to browser storage |
-| Class analysis | `analysis.html`, `css/analysis.css`, `js/analysis.js` | Period/class filtering, grade counts, bar/donut charts, learner ranking, and local-result removal |
+| Administrator dashboard | `admin-dashboard.html`, `css/admin-dashboard.css`, `js/admin-dashboard.js` | Database-backed teachers, students, classes, subjects, academic periods, dashboard statistics, and performance |
+| Teacher dashboard | `teacher-dashboard.html`, `css/teacher-dashboard.css`, `js/teacher-dashboard.js` | Authenticated teacher profile, assignments, classes, subjects, and submission progress |
+| Report editor | `reports.html`, `css/report.css`, `js/report.js` | Report fields, live preview, print layout, and API-backed subject results |
+| Class analysis | `analysis.html`, `css/analysis.css`, `js/analysis.js`, `js/performance-client.js` | API-backed period/class/subject filtering, grade counts, charts, and learner results |
 
 There is no `index.html` in the current worktree. Entry pages must be opened or linked directly.
 
@@ -44,7 +31,7 @@ There is no `index.html` in the current worktree. Entry pages must be opened or 
 | PostgreSQL pool | `backend/src/config/database.js` | Verified-TLS pool and bounded connection/query settings |
 | Health route | `backend/src/routes/health.js` | Application health and optional `SELECT 1` database check |
 | Administrator auth route | `backend/src/routes/auth.js` | Login, logout, and authenticated `/api/auth/me` identity |
-| Administrator data route | `backend/src/routes/admin.js` | Authenticated live dashboard statistics |
+| Administrator data route | `backend/src/routes/admin.js` | Authenticated classes, subjects, students, teachers, dashboard statistics, and performance data |
 | Validation middleware | `backend/src/middleware/request-validation.js` | Zod-safe parsing and 400 responses |
 | Error middleware | `backend/src/middleware/error-handler.js` | 404 and generic/error JSON responses |
 | Migration runner | `backend/scripts/migrate.js` | Transactional advisory-lock migration, ordered SQL files, and migration ledger |
@@ -59,62 +46,34 @@ The backend package requires Node.js 20+, uses Express 5, CORS, Helmet, PostgreS
 ```text
 Browser page
   -> DOM event / form input
-  -> page JavaScript state
-  -> calculation or validation
-  -> localStorage
-  -> same-page preview or another page reload
-  -> no network/database call
-
-HTTP client
+  -> authenticated API client
   -> Express app
   -> origin and CORS middleware
   -> Helmet and JSON parsing
   -> route/query validation
-  -> future service/controller logic
   -> PostgreSQL pool
   -> SQL tables
   -> JSON response
+  -> page rendering and filter calculations
 ```
 
-At present, the first half is implemented and the second half is only partially scaffolded.
-
-### Current frontend data stores
-
-| Storage key | Owner page | Stored shape |
-|---|---|---|
-| `eagles-admin-demo-v1` | Administrator dashboard | Complete demo school object: teachers, students, classes, subjects, years/terms, assignments, marks, audit, settings |
-| `eagles-progress-report-v1` | Report editor | The current report field values and subject rows |
-| `eagles-class-results-v1` | Report editor and class analysis | Learner records keyed by class, term, academic year, and learner identity |
-
-Browser storage is shared by origin, allowing the report editor and analysis page to exchange class records. It does not synchronize with the administrator demo object or the teacher demo object.
+The frontend keeps view state in memory. Authentication-related CSRF tokens remain managed by the existing auth client.
 
 ## 4. Administrator Dashboard
 
 ### Entry and rendering
 
-`admin-data.js` runs before `admin-dashboard.js`. It seeds demo data on the first visit or loads `eagles-admin-demo-v1` from localStorage.
-
-The data module:
-
-- validates only collection types and the existence of a settings object;
-- repairs missing `teacher.subjectIds`;
-- falls back to sample data if stored data cannot be parsed;
-- persists mutations through `AdminData.save`;
-- exposes reset and audit helpers to the dashboard.
-
-The dashboard maintains `activeView` in JavaScript and renders the appropriate view into `#content`. Navigation also updates breadcrumb, active states, mobile menu behavior, and focus.
+`admin-dashboard.js` validates the administrator session using the existing auth client and renders the active view into `#content`. Class, student, subject, teacher, academic-period, statistics, and performance data are fetched from authenticated APIs.
 
 ### Information flow
 
 ```text
-Click add/edit/delete/toggle
+Click add/edit/archive or submit a form
   -> dashboard event handler
-  -> read form or selected record
-  -> update in-memory demo data
-  -> optional audit entry
-  -> AdminData.save
-  -> JSON in localStorage
-  -> rerender current view
+  -> validate form and selected records
+  -> authenticated API request
+  -> PostgreSQL transaction or query
+  -> rerender current view with API response
 ```
 
 ### Management areas
@@ -136,238 +95,75 @@ The administrator script contains views for:
 
 ### Current dashboard data status
 
-- **Live from backend:** administrator name/email in the header via `GET /api/auth/me`; all eight overview stat cards (student/teacher/class/subject counts, active academic year/open term, and report completion/pending counts) via `GET /api/admin/dashboard/stats`.
-- **Still demo:** the four overview chart/activity panels (student population, grade distribution, class performance, and report completion/recent activity). They are calculated from the browser seed/localStorage.
-- **Still demo tables and records:** teachers, students, classes, subjects, years/terms, teacher assignments, marks/results, performance analysis, report completion, audit logs, and system settings. Their editable data remains in administrator localStorage, not the backend. The grading-scale settings table is static UI data.
-
-The dashboard still calculates its demo-derived values locally:
-
-- active counts;
-- period averages;
-- grade distributions;
-- class populations;
-- report completion;
-- recent audit activity.
+- **Live from backend:** administrator identity, dashboard statistics, class records, student records and placements, subject catalogue, teacher profiles and subject assignments, academic years/terms, and saved performance results.
+- **Reports pending:** explicitly shown as “Coming soon” with a zero placeholder until teacher report submission is complete; it is not derived from teacher counts.
+- **Unavailable APIs:** unsupported assignment-management, audit, and settings operations show an unavailable/empty state rather than mutating demo data.
 
 ### What works well
 
-- Rich self-contained demonstration behavior.
-- Centralized seed/load/persist implementation for administrator data.
+- API-backed records are fetched through authenticated client methods.
+- Class archiving preserves linked student and teacher history.
 - Escape functions are used in much of the generated HTML.
-- Resetting, search, filtering, pagination-style rendering, and per-record actions are provided.
-- Mark grades consistently use the A-F scale.
-- Closed terms are represented in demo data and UI.
-- Errors and unsaved-data issues produce toasts or notices.
+- Class and subject filters drive saved-result charts and tables.
+- Errors and post-save refresh failures are surfaced to the administrator.
 
 ### Current limitations
 
-- The administrator dashboard validates its session with the backend, but its demo CRUD records are not persisted to or authorized by the backend.
-- Teacher/report/analysis pages do not consume authenticated backend data.
-- Data is browser-local and not authoritative.
-- Audit entries can be edited or removed by browser storage tools.
-- Multiple tabs can overwrite the administrator object because there is no external synchronization or conflict strategy.
-- Stored data validation is shallow.
-- IDs and audit details are generated by browser JavaScript.
-- No server-side enforcement protects mark ranges, term closure, teacher ownership, or enrollment validity.
-- The demo model differs from the backend schema, as described below.
+- Audit and system settings are not exposed through live administrator APIs.
+- Reports-pending calculations are intentionally deferred until teacher submissions are implemented.
+- Performance results depend on persisted report records and active student-class assignments in the database.
 
 ## 5. Teacher Dashboard
 
-### Entry and rendering
-
-`DEMO_TEACHER_DATA` is a constant embedded in `teacher-dashboard.js`. It contains:
-
-- a teacher profile;
-- reporting period;
-- classes;
-- learners;
-- subjects;
-- assignments;
-- subject enrollments;
-- marks.
-
-The script derives:
-
-- assigned classes;
-- assigned subjects;
-- own and other assignments;
-- eligible learner/subject combinations;
-- marks entered versus marks required;
-- submission progress.
-
-Hash navigation is supported. Links such as `#overview`, `#profile`, `#classes`, `#subjects`, `#progress`, and `#logout` show corresponding local views.
+The teacher dashboard obtains the signed-in teacher, active period, assignments, classes, subjects, and submission progress through authenticated API requests. It renders empty and error states when API data is unavailable.
 
 ### Information flow
 
 ```text
-Load embedded demo object
-  -> derive assignment context
-  -> filter by academic year and term
-  -> filter own assignments
-  -> join classes, subjects, learners, enrollments, and marks
-  -> calculate complete/incomplete rows
-  -> render view
+Verify teacher session
+  -> fetch teacher profile and active-period assignments
+  -> fetch submission progress
+  -> render API-backed views
 ```
 
-The report editor is reached through an ordinary link; it does not receive selected teacher, class, subject, or assignment context.
+The report editor independently verifies the same teacher session and loads current students and their assigned subjects.
 
-### What works well
+### Current behavior
 
-- Clear separation of teacher-owned and other assignments.
-- Active-year, active-term, active-class, active-subject, and enrollment checks.
-- Progress calculations are based on combinations of assignment, learner, subject, and period.
-- Hash navigation allows direct view links from the report page.
-- Mobile navigation and keyboard escape behavior are implemented.
-
-### Current limitations
-
-- Data is constant demo data, not localStorage or API data.
-- Logout is UI-only and does not clear a session or call an identity provider.
-- Assignment term support is inconsistent with the backend model, where teacher assignments belong to a year and marks belong to a term.
-- There is no connection to `admin-data.js`, so administrator and teacher changes do not synchronize.
-- No API call exists to fetch the authenticated teacher or assignments.
-- Frontend joins cannot enforce authorization.
+- Teacher subject assignments are relational database records.
+- Access checks and result writes are enforced by backend routes.
+- Reports pending remains intentionally deferred in the administrator dashboard.
 
 ## 6. Report Editor
 
-### State
-
-`report.js` maintains one report object in memory. Default values include:
-
-- school and period;
-- report type;
-- learner name and admission number;
-- class and position;
-- comments and teacher identity;
-- subject names, marks, positions, and remarks.
-
-`eagles-progress-report-v1` is loaded from localStorage and merged with defaults. Subject rows are restored if they are present in storage.
-
-### Live update flow
+`report.js` keeps the selected learner and editor fields in page memory. It loads the authenticated teacher, active period, students, and the selected learner's database-backed subject results through `EaglesAuth`.
 
 ```text
-Input/change event
-  -> read form fields
-  -> update state
-  -> render preview
-  -> debounce save for 250 ms
-  -> write report JSON to localStorage
+Teacher selects a learner
+  -> load assigned subjects and saved results
+  -> edit permitted marks and remarks
+  -> validate the result values
+  -> PUT results through the authenticated teacher API
+  -> reload saved results and render the preview
 ```
 
-Subject-row input updates only the subject state and preview. Removing or adding subjects rerenders the subject editor.
+Grade calculations use the report scale:
 
-### Calculations
-
-- Subject grade:
-  - A: 85-100
-  - B: 75-84
-  - C: 65-74
-  - D: 50-64
-  - F: 0-49
-- The average includes only subjects with a finite, non-empty mark.
-- Overall grade is based on the average.
-- Status is PASS at an average of 50 or above and FAIL below 50.
-- Missing marks are represented as `-`.
-- A missing subject remark receives an automatic grade-based remark.
-
-### Saving a learner to class analysis
-
-The "Save learner to class" action:
-
-1. reads the form;
-2. requires learner name and class;
-3. validates that at least one subject exists;
-4. validates every entered subject name and mark;
-5. rejects marks outside 0-100;
-6. builds a key from class, term, academic year, and admission number/name;
-7. replaces or adds a record in `eagles-class-results-v1`.
-
-This is a browser-only bulk transfer of selected report fields into an analysis store.
+- A: 85-100
+- B: 75-84
+- C: 65-74
+- D: 50-64
+- F: 0-49
 
 ### Print behavior
 
-`window.print()` uses the print CSS and preview area. The report layout includes:
-
-- school identity;
-- learner details;
-- period;
-- subject table;
-- average, grade, position, and status;
-- signature/stamp areas;
-- grading scale and criteria;
-- teacher and principal remarks.
-
-### What works well
-
-- Immediate preview reduces manual report assembly.
-- Debounced saving prevents excessive writes.
-- HTML escaping is used for user-entered preview text and subject attributes.
-- Print and date formatting are handled locally.
-- A4-focused print CSS is present.
-- Start-fresh and reset behavior is explicit.
-
-### Current limitations
-
-- Mark validation uses browser checks only and can be bypassed.
-- No server-side audit trail or record ownership.
-- The report is not linked to an authenticated teacher or database student.
-- Admission number or name is used to identify an analysis record; this is not a stable identity.
-- Report data and class data are separate from administrator and teacher data.
-- Comments are free text and are not persisted server-side.
-- The current print page cannot print an authoritative official report.
+`window.print()` uses the print stylesheet and preview. Results are saved to the backend before the UI reports success.
 
 ## 7. Class Analysis
 
-### Data flow
+`analysis.html` loads the authenticated performance client and populates year, term, class, and subject filters from the database-backed analysis endpoint. Filter changes request matching persisted results; the browser calculates the displayed averages and grade distribution from those results only.
 
-The analysis page loads `eagles-class-results-v1` and validates each record for:
-
-- a string key;
-- string student and class names;
-- a non-empty subject array;
-- string subject names;
-- numeric or numeric-coercible marks between 0 and 100.
-
-Invalid records are excluded and reported. Records are grouped by class, term, and academic year.
-
-The page calculates:
-
-- learner count;
-- class average as the mean of every subject mark;
-- number of learning areas;
-- A-F subject-result counts;
-- average mark by subject name;
-- learner averages and ranking.
-
-### Charts
-
-- A bar chart uses SVG and a 0-100 scale.
-- A donut chart represents the subject-grade distribution.
-- Both contain text alternatives or labels.
-- Grade counts represent subject scores, not unique learners.
-
-### Cross-page synchronization
-
-The browser `storage` event refreshes the page when the class-result key changes in another tab of the same origin.
-
-Removing a learner prompts for confirmation and rewrites browser storage.
-
-### What works well
-
-- Clear distinction between grades by subject and learner averages.
-- The latest group is selected by updated time.
-- Empty states and malformed-storage notices are included.
-- Charts and tables are regenerated from normalized records.
-- The page handles cross-tab updates.
-
-### Current limitations
-
-- It includes only data manually exported from the report editor.
-- It has no server/database source.
-- Duplicate, edited, or stale browser records can change analysis results.
-- Grade counting and learner averaging use the same local scale but have no server-side recomputation.
-- There is no stable report or mark ID.
-- Removing a record removes browser analysis data but does not send a server delete request.
+When no saved result matches the filters, the page displays the requested empty state and clears its charts and table. It does not read local or session storage and does not use sample students, marks, or chart values.
 
 ## 8. Backend Startup and Request Flow
 
@@ -753,13 +549,11 @@ Future mark writes must:
 9. rely on database constraints as final safeguards;
 10. write server audit records in the same transaction.
 
-### Priority 4 - Replace demo datasets
+### Priority 4 - Keep analysis database-backed
 
-- Replace `admin-data.js` seed objects with API-backed list/create/update flows.
-- Replace `DEMO_TEACHER_DATA` with authenticated API responses.
-- Replace report localStorage records with server report and mark records.
-- Replace class-analysis browser records with server aggregation queries.
-- Remove or clearly label old demo-only screens until migration is complete.
+- Keep class and subject filter options sourced from database records.
+- Keep performance charts and tables driven by the authenticated analysis endpoint.
+- Preserve the empty state when no report results are available.
 
 ### Priority 5 - Add safe integration testing
 

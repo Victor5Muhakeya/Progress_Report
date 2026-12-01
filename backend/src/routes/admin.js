@@ -38,7 +38,7 @@ const createSubjectSchema = z.object({
             message: "Each form can be selected only once."
         })
 }).strict();
-const studentClassSchema = z.uuid().nullable().optional().default(null);
+const studentClassSchema = z.uuid();
 const studentSchema = z.object({
     admissionNumber: z.string().trim().min(1).max(64),
     fullName: z.string().trim().min(1).max(200),
@@ -52,9 +52,29 @@ const activeSchema = z.object({ isActive: z.boolean() }).strict();
 const listTermsQuerySchema = z.object({
     academicYearId: z.uuid().optional()
 }).strict();
+const classesQuerySchema = z.object({
+    includeInactive: z.enum(["true", "false"]).optional()
+}).strict();
+const classSchema = z.object({
+    formNumber: z.number().int().min(1).max(4),
+    stream: z.string().trim().max(20).transform(value => value.toUpperCase()).optional().default("")
+}).strict();
+const performanceQuerySchema = z.object({
+    academicYearId: z.uuid().optional(),
+    termId: z.uuid().optional(),
+    classId: z.uuid().optional(),
+    subjectId: z.uuid().optional()
+}).strict();
 const periodIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const teacherIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const studentIdParamsSchema = z.object({ id: z.uuid() }).strict();
+const classIdParamsSchema = z.object({ id: z.uuid() }).strict();
+const teacherSubjectsSchema = z.object({
+    subjectIds: z.array(z.uuid()).min(1).max(100)
+        .refine(ids => new Set(ids).size === ids.length, {
+            message: "Each subject can be selected only once."
+        })
+}).strict();
 const createTeacherSchema = z.object({
     firstName: z.string().trim().min(1).max(100),
     lastName: z.string().trim().min(1).max(100),
@@ -138,6 +158,7 @@ async function assignStudentClass(client, studentId, classId, academicYearId) {
         return;
     }
 
+    if (current?.class_id === classId) return;
     const { rows: classRows } = await client.query(
         "SELECT id FROM classes WHERE id = $1 AND is_active FOR SHARE",
         [classId]
@@ -147,7 +168,6 @@ async function assignStudentClass(client, studentId, classId, academicYearId) {
         error.status = 422;
         throw error;
     }
-    if (current?.class_id === classId) return;
     if (current) {
         await client.query(`
             UPDATE student_class_assignments
@@ -399,16 +419,19 @@ export function createAdminRouter({
             FROM teacher_profiles AS profiles
             LEFT JOIN LATERAL (
                 SELECT json_agg(
-                    json_build_object('id', subjects.id, 'name', subjects.name)
-                    ORDER BY subjects.name
+                    json_build_object('id', assigned.id, 'name', assigned.name)
+                    ORDER BY assigned.name
                 ) AS subjects
-                FROM teacher_subject_assignments AS assignments
-                JOIN subjects ON subjects.id = assignments.subject_id
-                JOIN active_period
-                  ON active_period.academic_year_id = assignments.academic_year_id
-                 AND active_period.term_id = assignments.term_id
-                WHERE assignments.teacher_id = profiles.id
-                  AND assignments.is_active
+                FROM (
+                    SELECT DISTINCT subjects.id, subjects.name
+                    FROM teacher_subject_assignments AS assignments
+                    JOIN subjects ON subjects.id = assignments.subject_id
+                    JOIN active_period
+                      ON active_period.academic_year_id = assignments.academic_year_id
+                     AND active_period.term_id = assignments.term_id
+                    WHERE assignments.teacher_id = profiles.id
+                      AND assignments.is_active
+                ) AS assigned
             ) AS assigned ON true
             ORDER BY profiles.created_at DESC, profiles.last_name, profiles.first_name
         `);
@@ -504,6 +527,100 @@ export function createAdminRouter({
         }
     );
 
+    router.put("/teachers/:id/subjects", authenticate, requireCsrf,
+        validateRequest({ params: teacherIdParamsSchema, body: teacherSubjectsSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const { subjectIds } = request.validated.body;
+            try {
+                const subjects = await updateActivePeriod(poolProvider(), async client => {
+                    const { rows: periodRows } = await client.query(`
+                        SELECT years.id AS academic_year_id, terms.id AS term_id
+                        FROM academic_years AS years
+                        JOIN terms ON terms.academic_year_id = years.id
+                        WHERE years.is_active AND terms.is_open
+                        LIMIT 1
+                        FOR SHARE OF years, terms
+                    `);
+                    const period = periodRows[0];
+                    if (!period) {
+                        const error = new Error("Set an active academic year and term before editing teacher subjects.");
+                        error.status = 409;
+                        throw error;
+                    }
+
+                    const { rows: teacherRows } = await client.query(
+                        "SELECT id FROM teacher_profiles WHERE id = $1 FOR UPDATE",
+                        [id]
+                    );
+                    if (!teacherRows[0]) {
+                        const error = new Error("Teacher not found.");
+                        error.status = 404;
+                        throw error;
+                    }
+                    const { rows: subjectRows } = await client.query(`
+                        SELECT subjects.id
+                        FROM subjects
+                        WHERE subjects.id = ANY($1::uuid[])
+                          AND (
+                              subjects.is_active
+                              OR EXISTS (
+                                  SELECT 1
+                                  FROM teacher_subject_assignments AS assignments
+                                  WHERE assignments.teacher_id = $2
+                                    AND assignments.academic_year_id = $3
+                                    AND assignments.term_id = $4
+                                    AND assignments.subject_id = subjects.id
+                                    AND assignments.is_active
+                              )
+                          )
+                    `, [subjectIds, id, period.academic_year_id, period.term_id]);
+                    if (subjectRows.length !== subjectIds.length) {
+                        const error = new Error("Choose active subjects from the school catalogue.");
+                        error.status = 422;
+                        throw error;
+                    }
+
+                    await client.query(`
+                        UPDATE teacher_subject_assignments
+                        SET is_active = false
+                        WHERE teacher_id = $1
+                          AND academic_year_id = $2
+                          AND term_id = $3
+                          AND is_active
+                          AND NOT (subject_id = ANY($4::uuid[]))
+                    `, [id, period.academic_year_id, period.term_id, subjectIds]);
+                    await client.query(`
+                        INSERT INTO teacher_subject_assignments
+                            (teacher_id, class_id, subject_id, academic_year_id, term_id)
+                        SELECT $1, NULL, selected.subject_id, $2, $3
+                        FROM unnest($4::uuid[]) AS selected(subject_id)
+                        ON CONFLICT (teacher_id, subject_id, academic_year_id, term_id)
+                            WHERE term_id IS NOT NULL
+                        DO UPDATE SET is_active = true
+                    `, [id, period.academic_year_id, period.term_id, subjectIds]);
+                    const { rows } = await client.query(`
+                        SELECT DISTINCT subjects.id, subjects.name
+                        FROM teacher_subject_assignments AS assignments
+                        JOIN subjects ON subjects.id = assignments.subject_id
+                        WHERE assignments.teacher_id = $1
+                          AND assignments.academic_year_id = $2
+                          AND assignments.term_id = $3
+                          AND assignments.is_active
+                        ORDER BY subjects.name
+                    `, [id, period.academic_year_id, period.term_id]);
+                    return rows;
+                });
+                return response.json({ subjects });
+            } catch (error) {
+                if ([404, 409, 422].includes(error.status)) {
+                    return response.status(error.status).json({ error: error.message });
+                }
+                throw error;
+            }
+        }
+    );
+
     router.post("/teachers/:id/resend-invite", authenticate, requireCsrf,
         validateRequest({ params: teacherIdParamsSchema }),
         async (request, response) => {
@@ -555,15 +672,182 @@ export function createAdminRouter({
         return response.json({ students: rows });
     });
 
-    router.get("/classes", authenticate, async (request, response) => {
+    router.get("/classes", authenticate, validateRequest({ query: classesQuerySchema }), async (request, response) => {
+        const includeInactive = request.validated.query.includeInactive === "true";
         const { rows } = await poolProvider().query(`
-            SELECT id, name, form_number AS "formNumber", stream
+            SELECT id, name, form_number AS "formNumber", stream,
+                   is_active AS "isActive"
             FROM classes
-            WHERE is_active
+            WHERE $1::boolean OR is_active
             ORDER BY form_number, stream, name, id
-        `);
+        `, [includeInactive]);
         return response.json({ classes: rows });
     });
+
+    router.post("/classes", authenticate, requireCsrf,
+        validateRequest({ body: classSchema }),
+        async (request, response) => {
+            const { formNumber, stream } = request.validated.body;
+            const name = `Form ${formNumber}${stream}`;
+            try {
+                const { rows } = await poolProvider().query(`
+                    INSERT INTO classes (name, form_number, stream, is_active)
+                    VALUES ($1, $2, $3, true)
+                    RETURNING id, name, form_number AS "formNumber", stream,
+                              is_active AS "isActive"
+                `, [name, formNumber, stream]);
+                return response.status(201).json({ class: rows[0] });
+            } catch (error) {
+                if (error?.code === "23505" && error.constraint === "classes_form_number_stream_key") {
+                    return response.status(409).json({ error: "A class with this form and stream already exists." });
+                }
+                throw error;
+            }
+        }
+    );
+
+    router.put("/classes/:id", authenticate, requireCsrf,
+        validateRequest({ params: classIdParamsSchema, body: classSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const { formNumber, stream } = request.validated.body;
+            const name = `Form ${formNumber}${stream}`;
+            try {
+                const { rows } = await poolProvider().query(`
+                    UPDATE classes
+                    SET name = $2, form_number = $3, stream = $4
+                    WHERE id = $1
+                    RETURNING id, name, form_number AS "formNumber", stream,
+                              is_active AS "isActive"
+                `, [id, name, formNumber, stream]);
+                if (!rows[0]) return response.status(404).json({ error: "Class not found." });
+                return response.json({ class: rows[0] });
+            } catch (error) {
+                if (error?.code === "23505" && error.constraint === "classes_form_number_stream_key") {
+                    return response.status(409).json({ error: "A class with this form and stream already exists." });
+                }
+                throw error;
+            }
+        }
+    );
+
+    router.delete("/classes/:id", authenticate, requireCsrf,
+        validateRequest({ params: classIdParamsSchema }),
+        async (request, response) => {
+            const { rows } = await poolProvider().query(`
+                UPDATE classes
+                SET is_active = false
+                WHERE id = $1
+                RETURNING id, name, form_number AS "formNumber", stream,
+                          is_active AS "isActive"
+            `, [request.validated.params.id]);
+            if (!rows[0]) return response.status(404).json({ error: "Class not found." });
+            return response.json({ class: rows[0] });
+        }
+    );
+
+    router.get("/performance-analysis", authenticate,
+        validateRequest({ query: performanceQuerySchema }),
+        async (request, response) => {
+            const pool = poolProvider();
+            const filters = request.validated.query;
+            const [classResult, subjectResult, yearResult, termResult, periodResult] = await Promise.all([
+                pool.query(`
+                    SELECT id, name, form_number AS "formNumber", stream,
+                           is_active AS "isActive"
+                    FROM classes
+                    ORDER BY form_number, stream, name, id
+                `),
+                pool.query(`
+                    SELECT id, name, is_active AS "isActive"
+                    FROM subjects
+                    ORDER BY name
+                `),
+                pool.query(`
+                    SELECT id, label, starts_on AS "startsOn", ends_on AS "endsOn",
+                           is_active AS "isActive"
+                    FROM academic_years
+                    ORDER BY starts_on DESC NULLS LAST, label DESC
+                `),
+                pool.query(`
+                    SELECT id, academic_year_id AS "academicYearId", name,
+                           starts_on AS "startsOn", ends_on AS "endsOn", is_open AS "isOpen"
+                    FROM terms
+                    ORDER BY starts_on, name
+                `),
+                pool.query(`
+                    SELECT years.id AS "academicYearId", terms.id AS "termId"
+                    FROM academic_years AS years
+                    LEFT JOIN terms ON terms.academic_year_id = years.id AND terms.is_open
+                    WHERE years.is_active
+                    LIMIT 1
+                `)
+            ]);
+            const activePeriod = periodResult.rows[0] || {};
+            const academicYearId = filters.academicYearId ?? activePeriod.academicYearId ?? null;
+            const termId = filters.termId ??
+                (filters.academicYearId ? null : activePeriod.termId ?? null);
+            const { rows } = await pool.query(`
+                WITH results AS (
+                    SELECT saved.id, saved.student_id, saved.subject_id, NULL::uuid AS class_id,
+                           saved.academic_year_id, saved.term_id, saved.mark,
+                           saved.position, saved.teacher_remark
+                    FROM teacher_subject_results AS saved
+                    UNION ALL
+                    SELECT marks.id, marks.student_id, marks.subject_id, marks.class_id,
+                           marks.academic_year_id, marks.term_id, marks.mark::numeric,
+                           NULL::text AS position, marks.teacher_remark
+                    FROM student_subject_marks AS marks
+                    WHERE marks.status = 'submitted'
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM teacher_subject_results AS saved
+                          WHERE saved.student_id = marks.student_id
+                            AND saved.subject_id = marks.subject_id
+                            AND saved.academic_year_id = marks.academic_year_id
+                            AND saved.term_id = marks.term_id
+                      )
+                )
+                SELECT results.id, students.id AS "studentId",
+                       students.full_name AS "studentName",
+                       students.admission_number AS "admissionNumber",
+                       classes.id AS "classId", classes.name AS "className",
+                       subjects.id AS "subjectId", subjects.name AS "subjectName",
+                       results.academic_year_id AS "academicYearId",
+                       years.label AS "academicYear",
+                       results.term_id AS "termId", terms.name AS "termName",
+                       results.mark, results.position, results.teacher_remark AS remark
+                FROM results
+                JOIN students ON students.id = results.student_id AND students.status = 'active'
+                LEFT JOIN LATERAL (
+                    SELECT assignments.class_id
+                    FROM student_class_assignments AS assignments
+                    WHERE assignments.student_id = results.student_id
+                      AND assignments.academic_year_id = results.academic_year_id
+                      AND assignments.status = 'active'
+                    LIMIT 1
+                ) AS enrollment ON true
+                JOIN classes ON classes.id = coalesce(results.class_id, enrollment.class_id)
+                JOIN subjects ON subjects.id = results.subject_id
+                JOIN academic_years AS years ON years.id = results.academic_year_id
+                JOIN terms ON terms.id = results.term_id
+                WHERE ($1::uuid IS NULL OR results.academic_year_id = $1)
+                  AND ($2::uuid IS NULL OR results.term_id = $2)
+                  AND ($3::uuid IS NULL OR classes.id = $3)
+                  AND ($4::uuid IS NULL OR subjects.id = $4)
+                ORDER BY classes.form_number, classes.stream, students.full_name, subjects.name
+            `, [academicYearId, termId, filters.classId ?? null, filters.subjectId ?? null]);
+            return response.json({
+                classes: classResult.rows,
+                subjects: subjectResult.rows,
+                academicYears: yearResult.rows,
+                terms: termResult.rows,
+                activeAcademicYearId: activePeriod.academicYearId ?? null,
+                activeTermId: activePeriod.termId ?? null,
+                results: rows
+            });
+        }
+    );
 
     router.post("/students", authenticate, requireCsrf, rejectMultipleStudentClasses,
         validateRequest({ body: studentSchema }),
