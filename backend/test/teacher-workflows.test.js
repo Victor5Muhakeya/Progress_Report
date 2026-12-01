@@ -222,10 +222,13 @@ test("teacher OTP login creates a teacher-profile session and returns the active
 test("admin teacher creation assigns active-period subjects and requests a Supabase invite", async () => {
     const rawAdminToken = "test-admin-session-token";
     const csrfToken = "test-admin-csrf-token";
+    const teacherId = "99999999-9999-4999-8999-999999999999";
     const subjectIds = [
         "11111111-1111-4111-8111-111111111111",
-        "22222222-2222-4222-8222-222222222222"
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333"
     ];
+    let assignedSubjectIds = [];
     const providerRequests = [];
     const transactionQueries = [];
     const nativeFetch = globalThis.fetch;
@@ -262,7 +265,7 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                 return { rows: [{ id: "admin-session-id" }] };
             }
             if (query.includes("FROM teacher_profiles") && query.includes("WHERE id = $1")) {
-                return { rows: [{ id: "teacher-profile-id", email: "ruth@example.test" }] };
+                return { rows: [{ id: teacherId, email: "ruth@example.test" }] };
             }
             throw new Error(`Unexpected admin query: ${query}`);
         },
@@ -275,12 +278,24 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                         return { rows: [{ academic_year_id: "year-id", term_id: "term-id" }] };
                     }
                     if (query.includes("FROM subjects")) {
-                        return { rows: subjectIds.map(id => ({ id })) };
+                        return { rows: parameters[0].map(id => ({ id })) };
+                    }
+                    if (query.includes("FROM teacher_profiles") && query.includes("FOR UPDATE")) {
+                        return { rows: [{ id: teacherId }] };
+                    }
+                    if (query.includes("SELECT DISTINCT subjects.id, subjects.name")) {
+                        return { rows: assignedSubjectIds.map(id => ({
+                            id,
+                            name: ["Mathematics", "English", "Science"][subjectIds.indexOf(id)]
+                        })) };
+                    }
+                    if (query.includes("INSERT INTO teacher_subject_assignments")) {
+                        assignedSubjectIds = parameters[3];
                     }
                     if (query.includes("INSERT INTO users")) return { rows: [{ id: "user-id" }] };
                     if (query.includes("INSERT INTO teacher_profiles")) {
                         return { rows: [{
-                            id: "teacher-profile-id",
+                            id: teacherId,
                             firstName: "Ruth",
                             lastName: "Ncube",
                             email: "ruth@example.test",
@@ -340,7 +355,20 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
             const result = await response.json();
             assert.equal(result.message, "Teacher created and invite email sent.");
             assert.equal(result.emailSent, true);
-            assert.equal(result.teacher.id, "teacher-profile-id");
+            assert.equal(result.teacher.id, teacherId);
+
+            const updatedSubjects = await nativeFetch(`${baseUrl}/api/admin/teachers/${teacherId}/subjects`, {
+                method: "PUT",
+                headers: {
+                    Origin: "http://localhost:5501",
+                    Cookie: `eagles_session=${rawAdminToken}`,
+                    "X-CSRF-Token": csrfToken,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({ subjectIds: subjectIds.slice(0, 2) })
+            });
+            assert.equal(updatedSubjects.status, 200);
+            assert.deepEqual((await updatedSubjects.json()).subjects.map(subject => subject.id), subjectIds.slice(0, 2));
 
             failInvite = true;
             const failedInvite = await nativeFetch(`${baseUrl}/api/admin/teachers`, {
@@ -384,11 +412,15 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
 
     const assignmentInsert = transactionQueries.find(item => item.query.includes("INSERT INTO teacher_subject_assignments"));
     assert.deepEqual(assignmentInsert.parameters, [
-        "teacher-profile-id",
+        teacherId,
         "year-id",
         "term-id",
         subjectIds
     ]);
+    assert.ok(transactionQueries.some(item =>
+        item.query.includes("UPDATE teacher_subject_assignments") &&
+        item.parameters[0] === teacherId &&
+        JSON.stringify(item.parameters[3]) === JSON.stringify(subjectIds.slice(0, 2))));
     assert.equal(providerRequests.length, 3);
     assert.equal(providerRequests[0].url, "https://school.example.test/auth/v1/invite?redirect_to=http%3A%2F%2Flocalhost%3A5501%2Flogin.html");
     assert.equal(providerRequests[0].options.headers.Authorization, "Bearer test-service-role");
@@ -399,7 +431,7 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
         JSON.stringify(args).includes("SMTP provider rejected email")));
 });
 
-test("admin students create, move between one class, and allow unassigned status", async () => {
+test("admin students require and move between exactly one class", async () => {
     const rawAdminToken = "student-admin-session-token";
     const csrfToken = "student-admin-csrf-token";
     const yearId = "44444444-4444-4444-8444-444444444444";
@@ -557,6 +589,13 @@ test("admin students create, move between one class, and allow unassigned status
             "X-CSRF-Token": csrfToken,
             "Content-Type": "application/json"
         };
+        const missingClass = await fetch(`${baseUrl}/api/admin/students`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ ...studentInput, classId: undefined })
+        });
+        assert.equal(missingClass.status, 400);
+
         const created = await fetch(`${baseUrl}/api/admin/students`, {
             method: "POST",
             headers,
@@ -588,8 +627,9 @@ test("admin students create, move between one class, and allow unassigned status
             headers,
             body: JSON.stringify({ ...studentInput, classId: null })
         });
-        assert.equal(unassigned.status, 200);
-        assert.equal(assignments.filter(item => item.status === "active").length, 0);
+        assert.equal(unassigned.status, 400);
+        assert.equal(assignments.filter(item => item.status === "active").length, 1);
+        assert.equal(assignments.find(item => item.status === "active").classId, classTwo.id);
 
         const multipleClasses = await fetch(`${baseUrl}/api/admin/students`, {
             method: "POST",
@@ -604,6 +644,234 @@ test("admin students create, move between one class, and allow unassigned status
 
     assert.ok(transactionQueries.some(item =>
         item.query.includes("INSERT INTO students") && item.query.includes("'active'")));
+});
+
+test("admin class endpoints create, rename, and archive without deleting linked records", async () => {
+    const rawAdminToken = "class-admin-session-token";
+    const csrfToken = "class-admin-csrf-token";
+    const classId = "88888888-8888-4888-8888-888888888888";
+    const classes = [];
+    const pool = {
+        async query(sql, parameters = []) {
+            const query = sql.replace(/\s+/g, " ").trim();
+            if (query.includes("FROM auth_sessions AS s")) {
+                return { rows: [{
+                    id: "class-admin-session-id",
+                    created_at: new Date(Date.now() - 1000),
+                    expires_at: new Date(Date.now() + 60_000),
+                    last_used_at: new Date(Date.now() - 1000),
+                    revoked_at: null,
+                    csrf_token_hash: hashOpaqueToken(csrfToken),
+                    user_id: "admin-user-id",
+                    email: "admin@example.test",
+                    display_name: "Test Admin",
+                    role: "admin",
+                    is_active: true
+                }] };
+            }
+            if (query.includes("UPDATE auth_sessions") && query.includes("last_used_at")) {
+                return { rows: [{ id: "class-admin-session-id" }] };
+            }
+            if (query.includes("INSERT INTO classes")) {
+                const group = {
+                    id: classId,
+                    name: parameters[0],
+                    formNumber: parameters[1],
+                    stream: parameters[2],
+                    isActive: true
+                };
+                classes.push(group);
+                return { rows: [group] };
+            }
+            if (query.includes("UPDATE classes") && query.includes("SET name =")) {
+                const group = classes.find(item => item.id === parameters[0]);
+                if (!group) return { rows: [] };
+                Object.assign(group, {
+                    name: parameters[1],
+                    formNumber: parameters[2],
+                    stream: parameters[3]
+                });
+                return { rows: [group] };
+            }
+            if (query.includes("UPDATE classes") && query.includes("SET is_active = false")) {
+                const group = classes.find(item => item.id === parameters[0]);
+                if (!group) return { rows: [] };
+                group.isActive = false;
+                return { rows: [group] };
+            }
+            if (query.includes("FROM classes") && query.includes("WHERE $1::boolean OR is_active")) {
+                return { rows: classes.filter(group => parameters[0] || group.isActive) };
+            }
+            throw new Error(`Unexpected class query: ${query}`);
+        }
+    };
+    const app = createApp({
+        appConfig: {
+            nodeEnv: "development",
+            frontendOrigins: ["http://localhost:5501"]
+        },
+        poolProvider: () => pool
+    });
+
+    await withServer(app, async baseUrl => {
+        const headers = {
+            Origin: "http://localhost:5501",
+            Cookie: `eagles_session=${rawAdminToken}`,
+            "X-CSRF-Token": csrfToken,
+            "Content-Type": "application/json"
+        };
+        const created = await fetch(`${baseUrl}/api/admin/classes`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ formNumber: 1, stream: "a" })
+        });
+        assert.equal(created.status, 201);
+        assert.deepEqual((await created.json()).class, {
+            id: classId,
+            name: "Form 1A",
+            formNumber: 1,
+            stream: "A",
+            isActive: true
+        });
+
+        const renamed = await fetch(`${baseUrl}/api/admin/classes/${classId}`, {
+            method: "PUT",
+            headers,
+            body: JSON.stringify({ formNumber: 2, stream: "b" })
+        });
+        assert.equal(renamed.status, 200);
+        assert.equal((await renamed.json()).class.name, "Form 2B");
+        assert.equal(classes.length, 1);
+        assert.equal(classes[0].id, classId);
+
+        const archived = await fetch(`${baseUrl}/api/admin/classes/${classId}`, {
+            method: "DELETE",
+            headers
+        });
+        assert.equal(archived.status, 200);
+        assert.equal((await archived.json()).class.isActive, false);
+        assert.equal(classes.length, 1);
+
+        const activeList = await fetch(`${baseUrl}/api/admin/classes`, {
+            headers: { Cookie: `eagles_session=${rawAdminToken}` }
+        });
+        assert.deepEqual((await activeList.json()).classes, []);
+        const allList = await fetch(`${baseUrl}/api/admin/classes?includeInactive=true`, {
+            headers: { Cookie: `eagles_session=${rawAdminToken}` }
+        });
+        assert.equal((await allList.json()).classes[0].isActive, false);
+    });
+});
+
+test("admin performance analysis applies class and subject filters to saved database results", async () => {
+    const rawAdminToken = "analysis-admin-session-token";
+    const csrfToken = "analysis-admin-csrf-token";
+    const classId = "11111111-1111-4111-8111-111111111111";
+    const subjectId = "22222222-2222-4222-8222-222222222222";
+    const yearId = "33333333-3333-4333-8333-333333333333";
+    const termId = "44444444-4444-4444-8444-444444444444";
+    let resultQueryParameters;
+    let resultQueryText;
+    const result = {
+        id: "saved-result-id",
+        studentId: "55555555-5555-4555-8555-555555555555",
+        studentName: "Amina Kato",
+        admissionNumber: "STU-001",
+        classId,
+        className: "Form 2A",
+        subjectId,
+        subjectName: "Mathematics",
+        academicYearId: yearId,
+        academicYear: "2026 / 2027",
+        termId,
+        termName: "Term 1",
+        mark: 82,
+        position: null,
+        remark: null
+    };
+    const pool = {
+        async query(sql, parameters = []) {
+            const query = sql.replace(/\s+/g, " ").trim();
+            if (query.includes("FROM auth_sessions AS s")) {
+                return { rows: [{
+                    id: "analysis-admin-session-id",
+                    created_at: new Date(Date.now() - 1000),
+                    expires_at: new Date(Date.now() + 60_000),
+                    last_used_at: new Date(Date.now() - 1000),
+                    revoked_at: null,
+                    csrf_token_hash: hashOpaqueToken(csrfToken),
+                    user_id: "admin-user-id",
+                    email: "admin@example.test",
+                    display_name: "Test Admin",
+                    role: "admin",
+                    is_active: true
+                }] };
+            }
+            if (query.includes("UPDATE auth_sessions") && query.includes("last_used_at")) {
+                return { rows: [{ id: "analysis-admin-session-id" }] };
+            }
+            if (query.includes("SELECT id, name, form_number AS")) {
+                return { rows: [{ id: classId, name: "Form 2A", formNumber: 2, stream: "A", isActive: true }] };
+            }
+            if (query.includes("SELECT id, name, is_active AS")) {
+                return { rows: [{ id: subjectId, name: "Mathematics", isActive: true }] };
+            }
+            if (query.includes("SELECT id, label, starts_on AS")) {
+                return { rows: [{ id: yearId, label: "2026 / 2027", isActive: true }] };
+            }
+            if (query.includes("SELECT id, academic_year_id AS")) {
+                return { rows: [{ id: termId, academicYearId: yearId, name: "Term 1", isOpen: true }] };
+            }
+            if (query.includes("SELECT years.id AS \"academicYearId\", terms.id AS \"termId\"")) {
+                return { rows: [{ academicYearId: yearId, termId }] };
+            }
+            if (query.includes("WITH results AS")) {
+                resultQueryText = query;
+                resultQueryParameters = parameters;
+                return { rows: [result] };
+            }
+            throw new Error(`Unexpected performance query: ${query}`);
+        }
+    };
+    const app = createApp({
+        appConfig: {
+            nodeEnv: "development",
+            frontendOrigins: ["http://localhost:5501"]
+        },
+        poolProvider: () => pool
+    });
+
+    await withServer(app, async baseUrl => {
+        const response = await fetch(
+            `${baseUrl}/api/admin/performance-analysis?academicYearId=${yearId}&termId=${termId}&classId=${classId}&subjectId=${subjectId}`,
+            {
+                headers: {
+                    Origin: "http://localhost:5501",
+                    Cookie: `eagles_session=${rawAdminToken}`
+                }
+            }
+        );
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.deepEqual(body.results, [result]);
+        assert.deepEqual(resultQueryParameters, [yearId, termId, classId, subjectId]);
+        assert.match(resultQueryText, /classes\.id = \$3/);
+        assert.match(resultQueryText, /subjects\.id = \$4/);
+        assert.match(resultQueryText, /FROM teacher_subject_results/);
+        assert.match(resultQueryText, /FROM student_subject_marks/);
+
+        const allYearTerms = await fetch(
+            `${baseUrl}/api/admin/performance-analysis?academicYearId=${yearId}`,
+            {
+                headers: {
+                    Origin: "http://localhost:5501",
+                    Cookie: `eagles_session=${rawAdminToken}`
+                }
+            }
+        );
+        assert.equal(allYearTerms.status, 200);
+        assert.deepEqual(resultQueryParameters, [yearId, null, null, null]);
+    });
 });
 
 test("admin subject creation persists active subjects and exposes them to the shared subject list", async () => {
@@ -839,4 +1107,24 @@ test("teacher pages no longer use demonstration datasets or browser report stora
     ]);
     assert.doesNotMatch(dashboard, /DEMO_TEACHER_DATA|2025.?2026/);
     assert.doesNotMatch(report, /localStorage|DEMO|defaults\s*=/i);
+});
+
+test("admin and performance pages use live APIs without demo persistence", async () => {
+    const [dashboard, analysis, html, analysisHtml] = await Promise.all([
+        readFile(new URL("../../js/admin-dashboard.js", import.meta.url), "utf8"),
+        readFile(new URL("../../js/analysis.js", import.meta.url), "utf8"),
+        readFile(new URL("../../admin-dashboard.html", import.meta.url), "utf8"),
+        readFile(new URL("../../analysis.html", import.meta.url), "utf8")
+    ]);
+    assert.match(dashboard, /window\.EaglesAuth\.(students|classes|adminClasses|subjects|dashboardStats)/);
+    assert.match(analysis, /window\.EaglesPerformance\.load/);
+    assert.match(dashboard, /type="checkbox" name="subjectIds"/);
+    assert.match(dashboard, /selectedTeacherSubjectIds/);
+    assert.doesNotMatch(dashboard, /name="subjectIds" multiple/);
+    assert.match(html, /js\/performance-client\.js/);
+    assert.match(analysisHtml, /name="eagles-api-base"/);
+    assert.match(analysisHtml, /js\/performance-client\.js/);
+    assert.doesNotMatch(dashboard, /AdminData|localStorage|DEMO|demo records/i);
+    assert.doesNotMatch(analysis, /localStorage|sessionStorage|DEMO|sample data/i);
+    assert.doesNotMatch(html, /admin-data\.js|DEMO RECORDS|Reset demo data/);
 });

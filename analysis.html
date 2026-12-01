@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#f2f5f0">
+    <meta name="eagles-api-base" content="">
     <title>Class performance | Eagles Rising High School</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -13,7 +14,7 @@
 <body>
     <header class="topbar">
         <div class="brand"><img class="brand-logo" src="asserts/images/images.jpg" alt="Eagles Rising High School logo"><div class="brand-name">Eagles Rising High School</div></div>
-        <a class="back-link" href="reports.html">Back to report</a>
+        <a class="back-link" href="admin-dashboard.html">Back to dashboard</a>
     </header>
     <main>
         <div class="heading-row">
@@ -22,10 +23,13 @@
                 <p class="subtitle" id="classSubtitle">Review subject averages and class grade outcomes.</p>
             </div>
             <div class="filters">
-                <div class="filter"><label for="groupSelect">Class and reporting period</label><select id="groupSelect" aria-label="Select class and reporting period"></select></div>
+                <div class="filter"><label for="yearSelect">Academic year</label><select id="yearSelect" aria-label="Filter by academic year"></select></div>
+                <div class="filter"><label for="termSelect">Term</label><select id="termSelect" aria-label="Filter by term"></select></div>
+                <div class="filter"><label for="classSelect">Class</label><select id="classSelect" aria-label="Filter by class"></select></div>
+                <div class="filter"><label for="subjectSelect">Subject</label><select id="subjectSelect" aria-label="Filter by subject"></select></div>
             </div>
         </div>
-        <p class="notice" id="storageNotice" role="status" hidden></p>
+        <p class="notice" id="analysisNotice" role="status" hidden></p>
         <div class="overview" aria-label="Class overview">
             <div class="overview-card"><span class="overview-label">Learners</span><strong class="overview-value" id="learnerCount">0</strong></div>
             <div class="overview-card"><span class="overview-label">Class average</span><strong class="overview-value" id="classAverage">-</strong></div>
@@ -54,13 +58,15 @@
             <div class="table-heading"><h2 id="learnersHeading">Learner results</h2></div>
             <div class="table-wrap">
                 <table>
-                    <thead><tr><th>Learner</th><th>Admission no.</th><th>Results entered</th><th>Average</th><th>Overall grade</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <thead><tr><th>Learner</th><th>Admission no.</th><th>Results entered</th><th>Average</th><th>Overall grade</th></tr></thead>
                     <tbody id="learnerRows"></tbody>
                 </table>
             </div>
         </section>
         <p class="footnote">Grade counts represent subject scores, not distinct learners. Grades follow the report scale: F 0-49 (Fail), D 50-64 (Average), C 65-74 (Good), B 75-84 (Very good), and A 85-100 (Excellent).</p>
     </main>
+    <script src="js/auth-client.js" defer></script>
+    <script src="js/performance-client.js" defer></script>
     <script src="js/analysis.js" defer></script>
 </body>
 </html>

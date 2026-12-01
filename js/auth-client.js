@@ -109,6 +109,34 @@
             if (!response.ok) throw new Error(body?.error || "Classes could not be loaded.");
             return body.classes;
         },
+        async adminClasses() {
+            const { response, body } = await request("/admin/classes?includeInactive=true");
+            if (!response.ok) throw new Error(body?.error || "Classes could not be loaded.");
+            return body.classes;
+        },
+        async createClass(classRecord) {
+            const { response, body } = await request("/admin/classes", {
+                method: "POST",
+                body: JSON.stringify(classRecord)
+            });
+            if (!response.ok) throw new Error(body?.error || "Class could not be created.");
+            return body.class;
+        },
+        async updateClass(id, classRecord) {
+            const { response, body } = await request(`/admin/classes/${encodeURIComponent(id)}`, {
+                method: "PUT",
+                body: JSON.stringify(classRecord)
+            });
+            if (!response.ok) throw new Error(body?.error || "Class could not be updated.");
+            return body.class;
+        },
+        async deleteClass(id) {
+            const { response, body } = await request(`/admin/classes/${encodeURIComponent(id)}`, {
+                method: "DELETE"
+            });
+            if (!response.ok) throw new Error(body?.error || "Class could not be archived.");
+            return body.class;
+        },
         async createStudent(student) {
             const { response, body } = await request("/admin/students", {
                 method: "POST",
@@ -152,6 +180,14 @@
             });
             if (!response.ok) throw new Error(body?.error || "Teacher could not be created.");
             return body;
+        },
+        async updateTeacherSubjects(id, subjectIds) {
+            const { response, body } = await request(`/admin/teachers/${encodeURIComponent(id)}/subjects`, {
+                method: "PUT",
+                body: JSON.stringify({ subjectIds })
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher subjects could not be updated.");
+            return body.subjects;
         },
         async resendTeacherInvite(id) {
             const { response, body } = await request(`/admin/teachers/${encodeURIComponent(id)}/resend-invite`, {

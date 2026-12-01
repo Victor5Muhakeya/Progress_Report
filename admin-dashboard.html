@@ -42,10 +42,10 @@
             <header class="topbar">
                 <button class="icon-button menu-button" id="menuButton" aria-label="Toggle navigation" aria-expanded="false">☰</button>
                 <div class="breadcrumb"><span>Administration</span><strong id="viewCrumb">Dashboard overview</strong></div>
-                <div class="topbar-actions"><span class="admin-identity"><strong id="adminName">Administrator</strong><small id="adminEmail"></small></span><span class="demo-badge"><span></span> DEMO RECORDS</span><button class="button button-outline" id="resetDemoButton">Reset demo data</button><button class="button button-outline" id="logoutButton">Logout</button></div>
+                <div class="topbar-actions"><span class="admin-identity"><strong id="adminName">Administrator</strong><small id="adminEmail"></small></span><button class="button button-outline" id="logoutButton">Logout</button></div>
             </header>
             <main class="content" id="content" tabindex="-1"></main>
-            <footer class="page-footer">Eagles Rising High School · Administrator workspace <span>Account, academic years, terms, subjects, students, teachers, and overview statistics are provided by the API; remaining records are demonstrations.</span></footer>
+            <footer class="page-footer">Eagles Rising High School · Administrator workspace <span>School records and performance data are loaded from authenticated APIs.</span></footer>
         </div>
     </div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -56,10 +56,9 @@
             <p class="form-error" id="formError" role="alert"></p>
             <div class="dialog-actions"><button class="button button-outline" value="cancel">Cancel</button><button class="button button-primary" id="saveRecordButton" value="save">Save record</button></div>
         </form>
-        <div class="subject-picker-popover" id="subjectPickerPopover" popover="manual" role="group" aria-label="Select subjects"></div>
     </dialog>
     <script src="js/auth-client.js" defer></script>
-    <script src="js/admin-data.js" defer></script>
+    <script src="js/performance-client.js" defer></script>
     <script src="js/admin-dashboard.js" defer></script>
 </body>
 </html>
