@@ -58,13 +58,50 @@ export function createSupabaseAuthClient({
         return response.json();
     }
 
+    async function getUser(accessToken) {
+        if (!supabaseUrl || !supabaseAnonKey) {
+            const error = new Error("Supabase Auth is not configured.");
+            error.status = 503;
+            throw error;
+        }
+
+        const response = await fetchImpl(new URL("/auth/v1/user", supabaseUrl), {
+            method: "GET",
+            headers: {
+                apikey: supabaseAnonKey,
+                Authorization: `Bearer ${accessToken}`
+            },
+            signal: AbortSignal.timeout(10000)
+        });
+        if (!response.ok) {
+            let providerError;
+            try {
+                providerError = await response.json();
+            } catch {
+                providerError = null;
+            }
+            const message = [providerError?.message, providerError?.msg, providerError?.error_description]
+                .find(value => typeof value === "string" && value.trim());
+            const code = providerError?.code || providerError?.error_code;
+            throw new SupabaseAuthError(response.status, {
+                code: typeof code === "string" ? code.slice(0, 100) : undefined,
+                message: typeof message === "string"
+                    ? message.replace(/[\r\n\t]+/g, " ").trim().slice(0, 400)
+                    : undefined
+            });
+        }
+        return response.json();
+    }
+
     return Object.freeze({
         sendOtp(email, { shouldCreateUser }) {
             return request("otp", { email, create_user: shouldCreateUser });
         },
         inviteUserByEmail(email) {
             if (!supabaseServiceRoleKey) {
-                return request("otp", { email, create_user: true });
+                const error = new Error("Supabase Admin invitation is not configured.");
+                error.status = 503;
+                return Promise.reject(error);
             }
             return request("invite", { email }, {
                 admin: true,
@@ -73,6 +110,12 @@ export function createSupabaseAuthClient({
         },
         verifyOtp(email, token) {
             return request("verify", { email, token, type: "email" });
+        },
+        verifyInviteToken(tokenHash) {
+            return request("verify", { token_hash: tokenHash, type: "invite" });
+        },
+        getUser(accessToken) {
+            return getUser(accessToken);
         }
     });
 }

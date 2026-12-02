@@ -31,6 +31,16 @@ const teacherOtpVerifySchema = z.object({
     email: z.string().trim().email().max(320),
     token: z.string().trim().regex(/^\d{6}$/)
 }).strict();
+const teacherPasswordLoginSchema = z.object({
+    email: z.string().trim().email().max(320),
+    password: z.string().min(1).max(1024)
+}).strict();
+const teacherSetPasswordSchema = z.object({
+    newPassword: z.string().min(8).max(128)
+}).strict();
+const teacherInviteVerificationSchema = z.object({
+    tokenHash: z.string().min(1).max(8192)
+}).strict();
 
 const teacherOtpMessage = "If this email belongs to an active teacher, a one-time password has been sent.";
 
@@ -98,6 +108,116 @@ export function createAuthRouter({ poolProvider, appConfig }) {
         supabaseUrl: appConfig.supabaseUrl,
         supabaseAnonKey: appConfig.supabaseAnonKey
     });
+
+    async function verifiedTeacherEmailFromAccessToken(accessToken, response, stage) {
+        let identity;
+        try {
+            identity = await supabaseAuth.getUser(accessToken);
+        } catch (error) {
+            const status = error?.status === 429
+                ? 429
+                : error?.status === 503 || !Number.isInteger(error?.status) || error.status >= 500
+                    ? 503
+                    : 401;
+            console.warn("Teacher sign-in link verification failed.", {
+                stage,
+                status,
+                providerCode: error?.providerCode ?? null
+            });
+            response.status(status).json({
+                error: status === 503
+                    ? "Teacher sign-in link verification is not configured."
+                    : status === 429
+                        ? "Too many verification attempts. Try again later."
+                        : "Teacher sign-in link could not be verified."
+            });
+            return null;
+        }
+        if (typeof identity?.email !== "string") {
+            console.warn("Teacher sign-in link verification failed.", {
+                stage,
+                status: 401,
+                reason: "verified identity did not include an email"
+            });
+            response.status(401).json({ error: "Teacher sign-in link could not be verified." });
+            return null;
+        }
+        try {
+            const email = normalizeEmail(identity.email);
+            console.info("Teacher sign-in link verification completed.", {
+                stage,
+                status: 200,
+                verified: true
+            });
+            return email;
+        } catch {
+            console.warn("Teacher sign-in link verification failed.", {
+                stage,
+                status: 401,
+                reason: "verified identity email was invalid"
+            });
+            response.status(401).json({ error: "Teacher sign-in link could not be verified." });
+            return null;
+        }
+    }
+
+    async function verifiedTeacherEmail(request, response) {
+        const match = /^Bearer\s+([^\s]+)$/i.exec(request.get("Authorization") || "");
+        if (!match || match[1].length > 8192) {
+            console.warn("Teacher sign-in link verification failed.", {
+                stage: "access-token",
+                status: 401,
+                reason: "missing or malformed access token"
+            });
+            response.status(401).json({ error: "Teacher sign-in link could not be verified." });
+            return null;
+        }
+        return verifiedTeacherEmailFromAccessToken(match[1], response, "access-token");
+    }
+
+    async function loadTeacherForEmail(email) {
+        const { rows } = await poolProvider().query(`
+            SELECT id, first_name, last_name, full_name, email, staff_id,
+                   status, password_hash
+            FROM teacher_profiles
+            WHERE lower(btrim(email)) = $1
+            LIMIT 1
+        `, [email]);
+        return rows[0] || null;
+    }
+
+    function teacherIdentity(teacher) {
+        return {
+            id: teacher.id,
+            firstName: teacher.first_name,
+            lastName: teacher.last_name,
+            name: teacher.full_name || [teacher.first_name, teacher.last_name].filter(Boolean).join(" "),
+            email: teacher.email,
+            staffId: teacher.staff_id
+        };
+    }
+
+    function setTeacherSession(response, teacher, now = new Date()) {
+        const rawToken = createOpaqueToken();
+        const csrfToken = createOpaqueToken();
+        const expiresAt = new Date(now.getTime() + ABSOLUTE_TIMEOUT_MS);
+        return poolProvider().query(`
+            INSERT INTO teacher_auth_sessions
+                (teacher_profile_id, token_hash, csrf_token_hash, created_at, last_used_at, expires_at)
+            VALUES ($1, $2, $3, $4, $4, $5)
+        `, [
+            teacher.id,
+            hashOpaqueToken(rawToken),
+            hashOpaqueToken(csrfToken),
+            now,
+            expiresAt
+        ]).then(() => {
+            response.cookie(TEACHER_SESSION_COOKIE, rawToken, getCookieOptions({
+                nodeEnv: appConfig.nodeEnv
+            }));
+            return { teacher: teacherIdentity(teacher), csrfToken };
+        });
+    }
 
     router.post("/login",
         validateRequest({ body: loginSchema }),
@@ -177,6 +297,210 @@ export function createAuthRouter({ poolProvider, appConfig }) {
                 logLoginFailure(failureStage, error);
                 return response.status(500).json({ error: "Login could not be completed." });
             }
+        }
+    );
+
+    router.post("/teacher-login",
+        validateRequest({ body: teacherPasswordLoginSchema }),
+        async (request, response) => {
+            const email = normalizeEmail(request.validated.body.email);
+            const pool = poolProvider();
+            const bucket = hashOpaqueToken(`teacher-login:${email}:${request.ip || "unknown"}`);
+            if (!await checkLoginRateLimit(pool, bucket, new Date())) {
+                return response.status(429).json({ error: "Too many login attempts." });
+            }
+
+            const teacher = await loadTeacherForEmail(email);
+            let valid = false;
+            if (teacher?.status === "active" && typeof teacher.password_hash === "string") {
+                try {
+                    valid = await argon2.verify(teacher.password_hash, request.validated.body.password);
+                } catch {
+                    valid = false;
+                }
+            }
+            if (!valid) {
+                return response.status(401).json({ error: "Invalid email or password." });
+            }
+
+            await resetLoginRateLimit(pool, bucket);
+            const session = await setTeacherSession(response, teacher);
+            return response.json(session);
+        }
+    );
+
+    router.get("/teacher-setup", async (request, response) => {
+        const email = await verifiedTeacherEmail(request, response);
+        if (!email) return;
+        const teacher = await loadTeacherForEmail(email);
+        if (!teacher) {
+            return response.status(401).json({ error: "Teacher account could not be verified." });
+        }
+        return response.json({
+            teacher: {
+                name: teacher.full_name || [teacher.first_name, teacher.last_name].filter(Boolean).join(" "),
+                email: teacher.email
+            },
+            hasPassword: typeof teacher.password_hash === "string" &&
+                teacher.password_hash.trim().length > 0
+        });
+    });
+
+    router.post("/teacher-verify-invite",
+        validateRequest({ body: teacherInviteVerificationSchema }),
+        async (request, response) => {
+            let verifiedInvite;
+            try {
+                verifiedInvite = await supabaseAuth.verifyInviteToken(
+                    request.validated.body.tokenHash
+                );
+            } catch (error) {
+                const status = providerErrorStatus(error, true);
+                console.warn("Teacher invite token verification failed.", {
+                    stage: "token-hash",
+                    status,
+                    providerCode: error?.providerCode ?? null
+                });
+                return response.status(status).json({
+                    error: status === 503
+                        ? "Teacher sign-in link verification is not configured."
+                        : status === 429
+                            ? "Too many verification attempts. Try again later."
+                            : "Teacher sign-in link could not be verified."
+                });
+            }
+            console.info("Supabase invite verification response.", {
+                stage: "token-hash",
+                status: 200,
+                accessTokenPresent: typeof verifiedInvite?.access_token === "string" &&
+                    verifiedInvite.access_token.length > 0,
+                userPresent: Boolean(verifiedInvite?.user),
+                type: "invite"
+            });
+            if (typeof verifiedInvite?.access_token !== "string" ||
+                verifiedInvite.access_token.length === 0) {
+                console.warn("Teacher invite token verification failed.", {
+                    stage: "token-hash",
+                    status: 401,
+                    reason: "verification response did not include an access token"
+                });
+                return response.status(401).json({
+                    error: "Teacher sign-in link could not be verified."
+                });
+            }
+
+            const email = await verifiedTeacherEmailFromAccessToken(
+                verifiedInvite.access_token,
+                response,
+                "token-hash"
+            );
+            if (!email) return;
+            const teacher = await loadTeacherForEmail(email);
+            if (!teacher) {
+                return response.status(401).json({ error: "Teacher account could not be verified." });
+            }
+            return response.json({
+                accessToken: verifiedInvite.access_token,
+                teacher: {
+                    name: teacher.full_name || [teacher.first_name, teacher.last_name]
+                        .filter(Boolean)
+                        .join(" "),
+                    email: teacher.email
+                },
+                hasPassword: typeof teacher.password_hash === "string" &&
+                    teacher.password_hash.trim().length > 0
+            });
+        }
+    );
+
+    router.post("/teacher-set-password",
+        validateRequest({ body: teacherSetPasswordSchema }),
+        async (request, response) => {
+            const email = await verifiedTeacherEmail(request, response);
+            if (!email) return;
+
+            const now = new Date();
+            const passwordHash = await argon2.hash(request.validated.body.newPassword, {
+                type: argon2.argon2id,
+                memoryCost: 65536,
+                timeCost: 3,
+                parallelism: 1
+            });
+            const pool = poolProvider();
+            const client = await pool.connect();
+            let transactionStarted = false;
+            let releaseError;
+            let teacher;
+            let session;
+            try {
+                await client.query("BEGIN");
+                transactionStarted = true;
+                const { rows } = await client.query(`
+                    SELECT id, user_id, first_name, last_name, full_name, email, staff_id,
+                           password_hash
+                    FROM teacher_profiles
+                    WHERE lower(btrim(email)) = $1
+                    FOR UPDATE
+                `, [email]);
+                teacher = rows[0];
+                if (!teacher) {
+                    await client.query("ROLLBACK");
+                    transactionStarted = false;
+                    return response.status(401).json({ error: "Teacher account could not be verified." });
+                }
+                if (typeof teacher.password_hash === "string" && teacher.password_hash.trim()) {
+                    await client.query("ROLLBACK");
+                    transactionStarted = false;
+                    return response.status(409).json({ error: "Teacher already has a password. Sign in." });
+                }
+                await client.query(`
+                    UPDATE teacher_profiles
+                    SET password_hash = $2, status = 'active'
+                    WHERE id = $1
+                `, [teacher.id, passwordHash]);
+                await client.query(`
+                    UPDATE users
+                    SET is_active = true
+                    WHERE id = $1 AND role = 'teacher'
+                `, [teacher.user_id]);
+
+                const rawToken = createOpaqueToken();
+                const csrfToken = createOpaqueToken();
+                const expiresAt = new Date(now.getTime() + ABSOLUTE_TIMEOUT_MS);
+                await client.query(`
+                    INSERT INTO teacher_auth_sessions
+                        (teacher_profile_id, token_hash, csrf_token_hash, created_at, last_used_at, expires_at)
+                    VALUES ($1, $2, $3, $4, $4, $5)
+                `, [
+                    teacher.id,
+                    hashOpaqueToken(rawToken),
+                    hashOpaqueToken(csrfToken),
+                    now,
+                    expiresAt
+                ]);
+                await client.query("COMMIT");
+                transactionStarted = false;
+                response.cookie(TEACHER_SESSION_COOKIE, rawToken, getCookieOptions({
+                    nodeEnv: appConfig.nodeEnv
+                }));
+                session = { teacher: teacherIdentity(teacher), csrfToken };
+            } catch (error) {
+                if (transactionStarted) {
+                    try {
+                        await client.query("ROLLBACK");
+                    } catch (rollbackError) {
+                        releaseError = rollbackError;
+                        throw new AggregateError(
+                            [error, rollbackError],
+                            "Teacher password setup failed and could not be rolled back."
+                        );
+                    }
+                }
+                throw error;
+            } finally {
+                client.release(releaseError);
+            }
+            return response.json(session);
         }
     );
 
