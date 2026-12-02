@@ -76,6 +76,50 @@
             }
             return body;
         },
+        async teacherLogin(email, password) {
+            const { response, body } = await request("/auth/teacher-login", {
+                method: "POST",
+                body: JSON.stringify({ email, password })
+            });
+            if (!response.ok) throw new Error(body?.error || "Login could not be completed.");
+            if (body?.csrfToken) sessionStorage.setItem(TEACHER_CSRF_STORAGE_KEY, body.csrfToken);
+            return body;
+        },
+        async teacherSetup(accessToken) {
+            const { response, body } = await request("/auth/teacher-setup", {
+                headers: { Authorization: `Bearer ${accessToken}` }
+            });
+            console.info("Teacher setup verification response.", {
+                status: response.status,
+                ok: response.ok,
+                responseFields: body && typeof body === "object" ? Object.keys(body) : []
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher setup could not be verified.");
+            return body;
+        },
+        async teacherVerifyInvite(tokenHash) {
+            const { response, body } = await request("/auth/teacher-verify-invite", {
+                method: "POST",
+                body: JSON.stringify({ tokenHash })
+            });
+            console.info("Teacher invite verification response.", {
+                status: response.status,
+                ok: response.ok,
+                responseFields: body && typeof body === "object" ? Object.keys(body) : []
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher setup could not be verified.");
+            return body;
+        },
+        async teacherSetPassword(accessToken, newPassword) {
+            const { response, body } = await request("/auth/teacher-set-password", {
+                method: "POST",
+                headers: { Authorization: `Bearer ${accessToken}` },
+                body: JSON.stringify({ newPassword })
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher password could not be saved.");
+            if (body?.csrfToken) sessionStorage.setItem(TEACHER_CSRF_STORAGE_KEY, body.csrfToken);
+            return body;
+        },
         async me() {
             const { response, body } = await request("/auth/me");
             return { response, body };
@@ -86,6 +130,17 @@
                 throw new Error(body?.error || "Dashboard statistics could not be loaded.");
             }
             return body.stats;
+        },
+        async adminReports(filters = {}) {
+            const query = new URLSearchParams();
+            Object.entries(filters).forEach(([key, value]) => {
+                if (value) query.set(key, value);
+            });
+            const queryString = query.toString();
+            const suffix = queryString ? `?${queryString}` : "";
+            const { response, body } = await request(`/admin/reports${suffix}`);
+            if (!response.ok) throw new Error(body?.error || "Reports could not be loaded.");
+            return body;
         },
         async academicYears() {
             const { response, body } = await request("/admin/academic-years");
@@ -181,10 +236,12 @@
             if (!response.ok) throw new Error(body?.error || "Teacher could not be created.");
             return body;
         },
-        async updateTeacherSubjects(id, subjectIds) {
+        async updateTeacherSubjects(id, subjectIds, newPassword) {
+            const update = { subjectIds };
+            if (newPassword) update.newPassword = newPassword;
             const { response, body } = await request(`/admin/teachers/${encodeURIComponent(id)}/subjects`, {
                 method: "PUT",
-                body: JSON.stringify({ subjectIds })
+                body: JSON.stringify(update)
             });
             if (!response.ok) throw new Error(body?.error || "Teacher subjects could not be updated.");
             return body.subjects;
@@ -294,17 +351,23 @@
             if (!response.ok) throw new Error(body?.error || "Submission progress could not be loaded.");
             return body.progress;
         },
-        async teacherReport(studentId) {
-            const { response, body } = await request(`/teacher/students/${encodeURIComponent(studentId)}/report`);
-            if (!response.ok) throw new Error(body?.error || "Learner report could not be loaded.");
+        async teacherResultEntry(filters = {}) {
+            const query = new URLSearchParams();
+            Object.entries(filters).forEach(([key, value]) => {
+                if (value) query.set(key, value);
+            });
+            const queryString = query.toString();
+            const suffix = queryString ? `?${queryString}` : "";
+            const { response, body } = await request(`/teacher/result-entry${suffix}`);
+            if (!response.ok) throw new Error(body?.error || "Result entry could not be loaded.");
             return body;
         },
-        async saveTeacherResults(studentId, results) {
-            const { response, body } = await request(`/teacher/students/${encodeURIComponent(studentId)}/results`, {
+        async saveTeacherClassResults(results) {
+            const { response, body } = await request("/teacher/results", {
                 method: "PUT",
-                body: JSON.stringify({ results })
+                body: JSON.stringify(results)
             });
-            if (!response.ok) throw new Error(body?.error || "Learner results could not be saved.");
+            if (!response.ok) throw new Error(body?.error || "Class results could not be saved.");
             return body.results;
         },
         async teacherLogout() {

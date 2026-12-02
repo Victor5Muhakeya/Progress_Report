@@ -1,9 +1,12 @@
 import { Router } from "express";
 import { z } from "zod";
+import argon2 from "argon2";
 import { getPool } from "../config/database.js";
 import { createAuthenticationMiddleware, createCsrfMiddleware } from "../middleware/authentication.js";
 import { validateRequest } from "../middleware/request-validation.js";
 import { createSupabaseAuthClient } from "../auth/supabase-auth.js";
+import { withRequestContext } from "../db/request-context.js";
+import { gradeForMark, remarkForMark } from "../reporting/grades.js";
 
 const dateSchema = z.iso.date().nullable().optional();
 
@@ -65,6 +68,12 @@ const performanceQuerySchema = z.object({
     classId: z.uuid().optional(),
     subjectId: z.uuid().optional()
 }).strict();
+const reportsQuerySchema = z.object({
+    termId: z.uuid().optional(),
+    classId: z.uuid().optional(),
+    subjectId: z.uuid().optional(),
+    search: z.string().trim().max(100).optional()
+}).strict();
 const periodIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const teacherIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const studentIdParamsSchema = z.object({ id: z.uuid() }).strict();
@@ -73,7 +82,8 @@ const teacherSubjectsSchema = z.object({
     subjectIds: z.array(z.uuid()).min(1).max(100)
         .refine(ids => new Set(ids).size === ids.length, {
             message: "Each subject can be selected only once."
-        })
+        }),
+    newPassword: z.string().min(8).max(128).optional()
 }).strict();
 const createTeacherSchema = z.object({
     firstName: z.string().trim().min(1).max(100),
@@ -237,25 +247,39 @@ const dashboardStatsQuery = `
         WHERE terms.is_open
         LIMIT 1
     ),
-    assignment_progress AS (
-        SELECT assignments.id,
-               count(DISTINCT enrollments.student_id)::integer AS enrolled_count,
-               count(DISTINCT marks.student_id)
-                   FILTER (WHERE marks.status = 'submitted')::integer AS submitted_count
-        FROM teacher_subject_assignments AS assignments
-        JOIN active_year ON active_year.id = assignments.academic_year_id
-        JOIN active_term ON true
-        LEFT JOIN student_class_assignments AS enrollments
-            ON enrollments.class_id = assignments.class_id
-           AND enrollments.academic_year_id = assignments.academic_year_id
-           AND enrollments.status = 'active'
+    expected_subjects AS (
+        SELECT DISTINCT enrollments.student_id, enrollments.class_id,
+               assignments.subject_id
+        FROM student_class_assignments AS enrollments
+        JOIN students ON students.id = enrollments.student_id
+                     AND students.status = 'active'
+        JOIN classes ON classes.id = enrollments.class_id
+        JOIN active_year ON active_year.id = enrollments.academic_year_id
+        JOIN teacher_subject_assignments AS assignments
+          ON assignments.academic_year_id = enrollments.academic_year_id
+         AND assignments.term_id = (SELECT id FROM active_term)
+         AND assignments.is_active
+         AND (assignments.class_id IS NULL OR
+              assignments.class_id = enrollments.class_id)
+        JOIN subjects ON subjects.id = assignments.subject_id AND subjects.is_active
+        WHERE enrollments.status = 'active'
+    ),
+    report_progress AS (
+        SELECT expected.student_id, expected.class_id,
+               count(DISTINCT expected.subject_id)::integer AS expected_count,
+               count(DISTINCT marks.subject_id)
+                   FILTER (WHERE marks.id IS NOT NULL)::integer AS marked_count
+        FROM expected_subjects AS expected
+        LEFT JOIN active_year ON true
+        LEFT JOIN active_term ON true
         LEFT JOIN student_subject_marks AS marks
-            ON marks.teacher_subject_assignment_id = assignments.id
-           AND marks.student_class_assignment_id = enrollments.id
-           AND marks.term_id = active_term.id
-           AND marks.status = 'submitted'
-        WHERE assignments.is_active
-        GROUP BY assignments.id
+          ON marks.student_id = expected.student_id
+         AND marks.class_id = expected.class_id
+         AND marks.subject_id = expected.subject_id
+         AND marks.academic_year_id = active_year.id
+         AND marks.term_id = active_term.id
+         AND marks.status = 'submitted'
+        GROUP BY expected.student_id, expected.class_id
     )
     SELECT
         (SELECT count(*)::integer FROM students WHERE status = 'active') AS total_students,
@@ -267,12 +291,93 @@ const dashboardStatsQuery = `
         (SELECT label FROM active_year) AS academic_year,
         (SELECT name FROM active_term) AS reporting_term,
         (SELECT count(*)::integer
-         FROM assignment_progress
-         WHERE enrolled_count > 0 AND submitted_count = enrolled_count)::integer AS reports_complete,
+         FROM student_subject_marks AS marks
+         JOIN active_year ON active_year.id = marks.academic_year_id
+         JOIN active_term ON active_term.id = marks.term_id
+         WHERE marks.status = 'submitted') AS total_mark_rows,
         (SELECT count(*)::integer
-         FROM assignment_progress
-         WHERE enrolled_count = 0 OR submitted_count < enrolled_count)::integer AS reports_pending
+         FROM report_progress
+         WHERE expected_count > 0 AND marked_count = expected_count)::integer AS reports_complete,
+        (SELECT count(*)::integer
+         FROM report_progress
+         WHERE expected_count > marked_count)::integer AS reports_pending
 `;
+
+function buildAdminReports(rows, period) {
+    const reports = new Map();
+    for (const row of rows) {
+        const reportKey = `${row.studentId}:${row.classId}`;
+        let report = reports.get(reportKey);
+        if (!report) {
+            report = {
+                studentId: row.studentId,
+                studentName: row.studentName,
+                admissionNumber: row.admissionNumber,
+                classId: row.classId,
+                className: row.className,
+                stream: row.stream,
+                academicYearId: period.academicYearId,
+                academicYear: period.academicYear,
+                termId: period.termId,
+                termName: period.termName,
+                dateIssued: new Date().toISOString().slice(0, 10),
+                subjects: []
+            };
+            reports.set(reportKey, report);
+        }
+        const mark = row.mark === null ? null : Number(row.mark);
+        const grade = mark === null ? null : gradeForMark(mark);
+        report.subjects.push({
+            subjectId: row.subjectId,
+            subjectName: row.subjectName,
+            mark,
+            grade,
+            position: row.position,
+            remark: row.remark?.trim() || (mark === null ? "" : remarkForMark(mark))
+        });
+    }
+
+    const reportsByClass = new Map();
+    for (const report of reports.values()) {
+        const marks = report.subjects
+            .map(subject => subject.mark)
+            .filter(mark => mark !== null);
+        report.expectedSubjectCount = report.subjects.length;
+        report.markedSubjectCount = marks.length;
+        report.isComplete = marks.length === report.subjects.length &&
+            report.subjects.length > 0;
+        report.averageMark = marks.length
+            ? Number((marks.reduce((total, mark) => total + mark, 0) / marks.length).toFixed(2))
+            : null;
+        report.overallGrade = report.averageMark === null
+            ? null
+            : gradeForMark(report.averageMark);
+        report.status = report.averageMark === null
+            ? null
+            : report.averageMark >= 50 ? "PASS" : "FAIL";
+        const group = reportsByClass.get(report.classId) || [];
+        group.push(report);
+        reportsByClass.set(report.classId, group);
+    }
+    for (const classReports of reportsByClass.values()) {
+        const ranked = classReports
+            .filter(report => report.averageMark !== null)
+            .sort((first, second) => second.averageMark - first.averageMark);
+        let rank = 0;
+        let previousAverage;
+        ranked.forEach((report, index) => {
+            if (previousAverage !== report.averageMark) rank = index + 1;
+            report.overallPosition = rank;
+            previousAverage = report.averageMark;
+        });
+        classReports.forEach(report => {
+            if (report.averageMark === null) report.overallPosition = null;
+        });
+    }
+    return [...reports.values()].sort((first, second) =>
+        first.className.localeCompare(second.className) ||
+        first.studentName.localeCompare(second.studentName));
+}
 
 export function createAdminRouter({
     poolProvider = getPool,
@@ -284,20 +389,20 @@ export function createAdminRouter({
         nodeEnv: appConfig.nodeEnv
     });
     const requireCsrf = createCsrfMiddleware();
+    const redirectOrigin = appConfig.supabaseAuthRedirectUrl || appConfig.frontendOrigins?.[0];
+    const teacherSetupRedirectUrl = redirectOrigin
+        ? new URL("/set-password.html", redirectOrigin).toString()
+        : undefined;
     const supabaseAuth = createSupabaseAuthClient({
         supabaseUrl: appConfig.supabaseUrl,
         supabaseAnonKey: appConfig.supabaseAnonKey,
         supabaseServiceRoleKey: appConfig.supabaseServiceRoleKey,
-        supabaseAuthRedirectUrl: appConfig.supabaseAuthRedirectUrl
+        supabaseAuthRedirectUrl: teacherSetupRedirectUrl
     });
 
     async function sendTeacherEmail(email, operation) {
         try {
-            if (operation === "resend") {
-                await supabaseAuth.sendOtp(email, { shouldCreateUser: true });
-            } else {
-                await supabaseAuth.inviteUserByEmail(email);
-            }
+            await supabaseAuth.inviteUserByEmail(email);
             return { emailSent: true, emailError: null };
         } catch (error) {
             const reason = error.providerMessage || error.message || "Unknown Supabase Auth error.";
@@ -312,7 +417,11 @@ export function createAdminRouter({
     }
 
     router.get("/dashboard/stats", authenticate, async (request, response) => {
-        const { rows } = await poolProvider().query(dashboardStatsQuery);
+        const { rows } = await withRequestContext(
+            poolProvider(),
+            { role: "admin" },
+            client => client.query(dashboardStatsQuery)
+        );
         const row = rows[0];
         return response.json({
             stats: {
@@ -322,6 +431,7 @@ export function createAdminRouter({
                 activeSubjects: row.active_subjects,
                 academicYear: row.academic_year,
                 reportingTerm: row.reporting_term,
+                totalMarkRows: row.total_mark_rows,
                 reportsComplete: row.reports_complete,
                 reportsPending: row.reports_pending
             }
@@ -532,6 +642,14 @@ export function createAdminRouter({
         async (request, response) => {
             const { id } = request.validated.params;
             const { subjectIds } = request.validated.body;
+            const passwordHash = request.validated.body.newPassword
+                ? await argon2.hash(request.validated.body.newPassword, {
+                    type: argon2.argon2id,
+                    memoryCost: 65536,
+                    timeCost: 3,
+                    parallelism: 1
+                })
+                : null;
             try {
                 const subjects = await updateActivePeriod(poolProvider(), async client => {
                     const { rows: periodRows } = await client.query(`
@@ -599,6 +717,20 @@ export function createAdminRouter({
                             WHERE term_id IS NOT NULL
                         DO UPDATE SET is_active = true
                     `, [id, period.academic_year_id, period.term_id, subjectIds]);
+                    if (passwordHash) {
+                        await client.query(`
+                            UPDATE teacher_profiles
+                            SET password_hash = $2, status = 'active'
+                            WHERE id = $1
+                        `, [id, passwordHash]);
+                        await client.query(`
+                            UPDATE users
+                            SET is_active = true
+                            WHERE id = (
+                                SELECT user_id FROM teacher_profiles WHERE id = $1
+                            ) AND role = 'teacher'
+                        `, [id]);
+                    }
                     const { rows } = await client.query(`
                         SELECT DISTINCT subjects.id, subjects.name
                         FROM teacher_subject_assignments AS assignments
@@ -634,7 +766,7 @@ export function createAdminRouter({
             if (!teacher) return response.status(404).json({ error: "Teacher not found." });
             const emailDelivery = await sendTeacherEmail(teacher.email, "resend");
             return response.json({
-                message: emailDelivery.emailSent ? "OTP email sent." : "OTP email could not be sent.",
+                message: emailDelivery.emailSent ? "Invite email sent." : "Invite email could not be sent.",
                 ...emailDelivery
             });
         }
@@ -746,6 +878,167 @@ export function createAdminRouter({
         }
     );
 
+    router.get("/reports", authenticate,
+        validateRequest({ query: reportsQuerySchema }),
+        async (request, response) => {
+            const pool = poolProvider();
+            const filters = request.validated.query;
+            const result = await withRequestContext(pool, { role: "admin" }, async client => {
+                const [termsResult, classesResult] = await Promise.all([
+                    client.query(`
+                        SELECT years.id AS "academicYearId", years.label AS "academicYear",
+                               years.is_active AS "isActiveYear", terms.id AS "termId",
+                               terms.name AS "termName", terms.is_open AS "isOpen"
+                        FROM terms
+                        JOIN academic_years AS years ON years.id = terms.academic_year_id
+                        ORDER BY years.starts_on DESC NULLS LAST, years.label DESC,
+                                 terms.starts_on, terms.name
+                    `),
+                    client.query(`
+                        SELECT id, name, form_number AS "formNumber", stream,
+                               is_active AS "isActive"
+                        FROM classes
+                        ORDER BY form_number, stream, name
+                    `)
+                ]);
+                const terms = termsResult.rows;
+                const defaultPeriod = terms.find(item =>
+                    item.academicYear.replace(/\s+/g, "") === "2026/2027" &&
+                    item.termName.trim().toLowerCase() === "term 1"
+                );
+                const period = filters.termId
+                    ? terms.find(item => item.termId === filters.termId)
+                    : defaultPeriod ||
+                        terms.find(item => item.isActiveYear && item.isOpen) ||
+                        terms[0];
+                if (filters.termId && !period) {
+                    return { error: "Reporting term not found.", status: 404 };
+                }
+                if (!period) {
+                    return {
+                        terms,
+                        classes: classesResult.rows,
+                        subjects: [],
+                        period: null,
+                        reports: []
+                    };
+                }
+
+                const [subjectResult, reportResult] = await Promise.all([
+                    client.query(`
+                        SELECT DISTINCT subjects.id, subjects.name
+                        FROM teacher_subject_assignments AS assignments
+                        JOIN subjects ON subjects.id = assignments.subject_id
+                        WHERE assignments.academic_year_id = $1
+                          AND assignments.term_id = $2
+                          AND assignments.is_active
+                        ORDER BY subjects.name
+                    `, [period.academicYearId, period.termId]),
+                    client.query(`
+                        WITH enrolled AS (
+                            SELECT DISTINCT enrollment.student_id, enrollment.class_id
+                            FROM student_class_assignments AS enrollment
+                            JOIN students ON students.id = enrollment.student_id
+                            JOIN classes ON classes.id = enrollment.class_id
+                            WHERE enrollment.academic_year_id = $1
+                              AND enrollment.status IN ('active', 'transferred', 'completed')
+                        ),
+                        expected_subjects AS (
+                            SELECT DISTINCT enrolled.student_id, enrolled.class_id,
+                                   assignments.subject_id
+                            FROM enrolled
+                            JOIN teacher_subject_assignments AS assignments
+                              ON assignments.academic_year_id = $1
+                             AND assignments.term_id = $2
+                             AND assignments.is_active
+                             AND (assignments.class_id IS NULL OR
+                                  assignments.class_id = enrolled.class_id)
+                        ),
+                        result_rows AS (
+                            SELECT marks.student_id, marks.class_id, marks.subject_id,
+                                   marks.mark::numeric AS mark, marks.teacher_remark AS remark
+                            FROM student_subject_marks AS marks
+                            WHERE marks.academic_year_id = $1
+                              AND marks.term_id = $2
+                              AND marks.status = 'submitted'
+                            UNION ALL
+                            SELECT saved.student_id, enrollment.class_id,
+                                   saved.subject_id, saved.mark::numeric,
+                                   saved.teacher_remark AS remark
+                            FROM teacher_subject_results AS saved
+                            JOIN student_class_assignments AS enrollment
+                              ON enrollment.student_id = saved.student_id
+                             AND enrollment.academic_year_id = saved.academic_year_id
+                             AND enrollment.status IN ('active', 'transferred', 'completed')
+                            WHERE saved.academic_year_id = $1
+                              AND saved.term_id = $2
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM student_subject_marks AS stored
+                                  WHERE stored.student_id = saved.student_id
+                                    AND stored.class_id = enrollment.class_id
+                                    AND stored.subject_id = saved.subject_id
+                                    AND stored.academic_year_id = saved.academic_year_id
+                                    AND stored.term_id = saved.term_id
+                              )
+                        ),
+                        ranked_results AS (
+                            SELECT result_rows.*,
+                                   rank() OVER (
+                                       PARTITION BY class_id, subject_id
+                                       ORDER BY mark DESC
+                                   )::integer AS position
+                            FROM result_rows
+                        )
+                        SELECT students.id AS "studentId",
+                               students.full_name AS "studentName",
+                               students.admission_number AS "admissionNumber",
+                               classes.id AS "classId", classes.name AS "className",
+                               classes.stream,
+                               subjects.id AS "subjectId", subjects.name AS "subjectName",
+                               ranked_results.mark, ranked_results.position,
+                               ranked_results.remark
+                        FROM expected_subjects AS expected
+                        JOIN students ON students.id = expected.student_id
+                        JOIN classes ON classes.id = expected.class_id
+                        JOIN subjects ON subjects.id = expected.subject_id
+                        LEFT JOIN ranked_results
+                          ON ranked_results.student_id = expected.student_id
+                         AND ranked_results.class_id = expected.class_id
+                         AND ranked_results.subject_id = expected.subject_id
+                        ORDER BY classes.form_number, classes.stream,
+                                 students.full_name, subjects.name
+                    `, [period.academicYearId, period.termId])
+                ]);
+                const selectedPeriod = {
+                    academicYearId: period.academicYearId,
+                    academicYear: period.academicYear,
+                    termId: period.termId,
+                    termName: period.termName,
+                    isOpen: period.isOpen
+                };
+                const reports = buildAdminReports(reportResult.rows, selectedPeriod)
+                    .filter(report =>
+                        (!filters.classId || report.classId === filters.classId) &&
+                        (!filters.subjectId || report.subjects.some(subject =>
+                            subject.subjectId === filters.subjectId)) &&
+                        (!filters.search ||
+                            report.studentName.toLowerCase().includes(filters.search.toLowerCase()) ||
+                            report.admissionNumber.toLowerCase().includes(filters.search.toLowerCase()))
+                    );
+                return {
+                    terms,
+                    classes: classesResult.rows,
+                    subjects: subjectResult.rows,
+                    period: selectedPeriod,
+                    reports
+                };
+            });
+            if (result.error) return response.status(result.status).json({ error: result.error });
+            return response.json(result);
+        }
+    );
+
     router.get("/performance-analysis", authenticate,
         validateRequest({ query: performanceQuerySchema }),
         async (request, response) => {
@@ -787,25 +1080,26 @@ export function createAdminRouter({
             const academicYearId = filters.academicYearId ?? activePeriod.academicYearId ?? null;
             const termId = filters.termId ??
                 (filters.academicYearId ? null : activePeriod.termId ?? null);
-            const { rows } = await pool.query(`
+            const { rows } = await withRequestContext(pool, { role: "admin" }, client => client.query(`
                 WITH results AS (
+                    SELECT marks.id, marks.student_id, marks.subject_id, marks.class_id,
+                           marks.academic_year_id, marks.term_id, marks.mark::numeric,
+                           marks.position::text AS position, marks.teacher_remark
+                    FROM student_subject_marks AS marks
+                    WHERE marks.status = 'submitted'
+                    UNION ALL
                     SELECT saved.id, saved.student_id, saved.subject_id, NULL::uuid AS class_id,
                            saved.academic_year_id, saved.term_id, saved.mark,
                            saved.position, saved.teacher_remark
                     FROM teacher_subject_results AS saved
-                    UNION ALL
-                    SELECT marks.id, marks.student_id, marks.subject_id, marks.class_id,
-                           marks.academic_year_id, marks.term_id, marks.mark::numeric,
-                           NULL::text AS position, marks.teacher_remark
-                    FROM student_subject_marks AS marks
-                    WHERE marks.status = 'submitted'
-                      AND NOT EXISTS (
+                    WHERE NOT EXISTS (
                           SELECT 1
-                          FROM teacher_subject_results AS saved
-                          WHERE saved.student_id = marks.student_id
-                            AND saved.subject_id = marks.subject_id
-                            AND saved.academic_year_id = marks.academic_year_id
-                            AND saved.term_id = marks.term_id
+                          FROM student_subject_marks AS marks
+                          WHERE marks.student_id = saved.student_id
+                            AND marks.subject_id = saved.subject_id
+                            AND marks.academic_year_id = saved.academic_year_id
+                            AND marks.term_id = saved.term_id
+                            AND marks.status = 'submitted'
                       )
                 )
                 SELECT results.id, students.id AS "studentId",
@@ -836,7 +1130,7 @@ export function createAdminRouter({
                   AND ($3::uuid IS NULL OR classes.id = $3)
                   AND ($4::uuid IS NULL OR subjects.id = $4)
                 ORDER BY classes.form_number, classes.stream, students.full_name, subjects.name
-            `, [academicYearId, termId, filters.classId ?? null, filters.subjectId ?? null]);
+            `, [academicYearId, termId, filters.classId ?? null, filters.subjectId ?? null]));
             return response.json({
                 classes: classResult.rows,
                 subjects: subjectResult.rows,

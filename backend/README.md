@@ -7,14 +7,16 @@ This folder contains the Node.js and Express backend. The frontend communicates 
 - `users` stores login identities and roles; `teacher_profiles` extends teacher users.
 - `students` stores learner details. `classes` and `subjects` are reusable references, while `academic_years` own `terms`.
 - `teacher_subject_assignments` links teachers, subjects, and academic periods; legacy class-based assignments remain supported. `student_class_assignments` records student enrollment history and permits one active class per student per year.
-- `student_subject_marks` links an enrollment, matching teacher assignment, subject, term, and academic year. Composite foreign keys enforce consistent relationships; uniqueness and a 0-100 check protect mark records.
-- `teacher_auth_sessions` stores hashed opaque teacher sessions and CSRF tokens. `teacher_subject_results` stores results submitted by the assigned teacher for a student, subject, and active period.
+- `student_subject_marks` is the canonical result store. It links an enrollment, teacher assignment, subject, class, term, and academic year; uniqueness protects one mark per student/subject/class/period, and the database calculates the grade.
+- `student_term_report_summaries` stores refreshed expected/marked subject counts, average, overall grade/position, pass status, and completion state.
+- `teacher_auth_sessions` stores hashed opaque teacher sessions and CSRF tokens. `teacher_subject_results` remains only as a legacy source for migration/backfill and older admin analysis.
 - `otp_authentication_records` remains an unused legacy foundation; teacher one-time passwords are issued and verified by Supabase Auth and are never stored in this database.
 - Migration 002 adds `subject_form_offerings` for verified curriculum mappings, constrained teacher identity fields, and a hashed-token `auth_sessions` foundation.
 - Migration 004 adds partial unique indexes allowing at most one active academic year and at most one open term per academic year. It aborts without changing data if existing rows conflict.
 - Migration 007 adds creation timestamps and case-insensitive uniqueness for academic-year labels and term names. It aborts if existing calendar names conflict.
 - Migration 008 adds teacher contact/status fields, period-specific subject assignments, teacher sessions, and teacher-submitted results while preserving legacy class assignments and marks.
 - Migration 009 adds guardian details used by the live administrator student records.
+- Migration 011 moves teacher mark entry to `student_subject_marks`, adds generated grades and tie-aware subject positions, backfills compatible legacy results, creates report summaries, and enables assignment-scoped RLS.
 
 ## Local environment
 
@@ -29,6 +31,9 @@ Copy-Item .env.example .env
 Keep `.env` out of version control. The repository ignores it; do not commit, paste into frontend files, or expose database credentials in logs or support requests. The production database URL must be a server-side PostgreSQL connection URL using `postgres://` or `postgresql://`. Do not add SSL parameters to the URL: the backend requires TLS with certificate verification enabled.
 
 Supabase PostgreSQL is the intended database target. Stage 1 has not connected to Supabase; the frontend must never connect to it directly.
+Authentication uses opaque server-side sessions in `HttpOnly` cookies, not JWTs in browser
+storage. There is intentionally no `JWT_SECRET`; the only frontend session storage is the per-tab
+CSRF token.
 
 ## Render configuration
 
@@ -42,11 +47,43 @@ SUPABASE_URL=https://<project-ref>.supabase.co
 SUPABASE_ANON_KEY=<project-anon-key>
 # Optional server-side secret for Admin inviteUserByEmail requests:
 # SUPABASE_SERVICE_ROLE_KEY=<server-side-service-role-key>
-# Optional; add this exact URL to Supabase Auth's allowed redirect URLs:
-# SUPABASE_AUTH_REDIRECT_URL=https://eaglesprogressreport.vercel.app/login.html
+# Set this to the frontend origin or set-password URL; teacher invites always redirect to
+# <configured origin>/set-password.html. Add the exact callback URLs below to Supabase Auth
+# > URL Configuration > Redirect URLs (include every origin used for testing/deployment):
+# http://localhost:5501/set-password.html
+# http://127.0.0.1:5501/set-password.html
+# http://[::1]:5501/set-password.html
+# https://eaglesprogressreport.vercel.app/set-password.html
+# SUPABASE_AUTH_REDIRECT_URL=https://eaglesprogressreport.vercel.app/set-password.html
 ```
 
+If the frontend is tested on another local port or deployed on another hostname, add that exact `<origin>/set-password.html` URL as well.
+
 Add any additional frontend origins as exact comma-separated HTTP/HTTPS origins, without paths, query strings, or fragments. Credentialed CORS is allowed only for these exact origins. The API permits requests without an `Origin` header.
+
+## Frontend deployment
+
+The static frontend has no build-time environment substitution. Before deployment, set the
+`eagles-api-base` meta tag in **all** of `login.html`, `admin-dashboard.html`,
+`teacher-dashboard.html`, `analysis.html`, and `set-password.html` to the backend's public HTTPS
+origin, for example:
+
+```html
+<meta name="eagles-api-base" content="https://api.example.com">
+```
+
+Replace the example with the actual backend origin; do not leave the tag empty or put a database
+URL in it. The browser clients append `/api` themselves. Add the exact frontend origin (without a
+path) to the backend's comma-separated `FRONTEND_ORIGINS`. Configure `SUPABASE_AUTH_REDIRECT_URL`
+and the matching Supabase Auth callback URL to the deployed frontend's
+`/set-password.html` address. `FRONTEND_ORIGINS` is the CORS setting used by this backend;
+`CORS_ORIGIN`, `FRONTEND_URL`, and `JWT_SECRET` are not application settings.
+
+For reliable cookie authentication across browsers, preferably serve the frontend and API on the
+same site using separate subdomains (for example, `reports.example.com` and
+`api.example.com`) or a same-origin reverse proxy. Browsers may block cookies when the frontend
+and API are on unrelated sites, even when credentialed CORS is configured. Verify teacher login
+from a clean browser on the deployed origins before rollout.
 
 The PostgreSQL pool is limited to 10 connections per Render process, with bounded connection and query timeouts. Pool capacity is per process: account for the maximum number of Render instances and other clients when staying within Supabase connection limits.
 
@@ -95,13 +132,13 @@ The local provisioning-test role is `eagles_provisioning_test`. The initializer 
 
 ## Administrator authentication
 
-The administrator auth API provides password login, server-side sessions, logout, and `GET /api/auth/me`. The protected `GET /api/admin/dashboard/stats` endpoint returns database-backed overview totals and active reporting-period completion counts. The academic calendar API provides `GET` and `POST /api/admin/academic-years`, `GET` and `POST /api/admin/terms`, and `PATCH /api/admin/academic-years/:id/active` and `/api/admin/terms/:id/active`.
+The administrator auth API provides password login, server-side sessions, logout, and `GET /api/auth/me`. The protected `GET /api/admin/dashboard/stats` endpoint returns database-backed overview totals, total mark rows, and completed/incomplete report counts. `GET /api/admin/reports` serves the all-student report cards with term, class, subject, and student search filters. The academic calendar API provides `GET` and `POST /api/admin/academic-years`, `GET` and `POST /api/admin/terms`, and `PATCH /api/admin/academic-years/:id/active` and `/api/admin/terms/:id/active`.
 
-The admin Teachers view uses `GET /api/admin/teachers`, `GET /api/admin/subjects`, `POST /api/admin/teachers`, and `POST /api/admin/teachers/:id/resend-invite`. Creating a teacher requires an active academic year and open term; the request creates a teacher profile and subject assignments in one transaction, then asks Supabase Auth to send an invitation. If `SUPABASE_SERVICE_ROLE_KEY` is configured, the backend uses the Admin invite endpoint; otherwise it retains the OTP `create_user` request. Email delivery failures are logged with the provider's error and do not roll back the teacher record. Configure SMTP, invitation/OTP templates, the project's allowed redirect URLs, and OTP expiry in Supabase Auth settings. Requests that create or change records require the administrator session's CSRF token.
+The admin Teachers view uses `GET /api/admin/teachers`, `GET /api/admin/subjects`, `POST /api/admin/teachers`, and `POST /api/admin/teachers/:id/resend-invite`. Creating a teacher requires an active academic year and open term; the request creates a teacher profile and subject assignments in one transaction, then asks Supabase Auth to send an invitation using the `/set-password.html` redirect. The setup page accepts either Supabase's returned access token or an invite `token_hash` (which the backend exchanges with Supabase Auth). Verification diagnostics log URL parameter names and success/status metadata only; token values are never logged. Configure SMTP and the invitation template in Supabase Auth, and allow the exact localhost and deployed callback URLs listed above under URL Configuration > Redirect URLs. Email delivery failures are logged with the provider's error and do not roll back the teacher record. Requests that create or change records require the administrator session's CSRF token.
 
 The admin Students view uses `GET /api/admin/students`, `GET /api/admin/classes`, `POST /api/admin/students`, and `PUT /api/admin/students/:id`. Student class placement uses `student_class_assignments` and permits one active class per student in the active academic year; omit the class to leave the student unassigned. Apply migration 009 before using the student endpoints.
 
-Teacher login uses `POST /api/auth/teacher/send-otp` and `POST /api/auth/teacher/verify-otp`. Configure the Supabase email template to display its OTP token (`{{ .Token }}`), not only a confirmation link. Supabase Auth verifies the OTP; the API stores only a hashed opaque session token and hashed CSRF token associated with the teacher profile. The protected teacher API includes `GET /api/teacher/me`, `/my-subjects`, `/my-classes`, `/students`, `/progress`, and `/students/:id/report`, plus `PUT /api/teacher/students/:id/results`. Report previews include all subjects and available marks, while result writes are restricted server-side to the teacher's active-period subject and class assignments. Teacher state is not stored in `localStorage`.
+Teacher login uses `POST /api/auth/teacher/send-otp` and `POST /api/auth/teacher/verify-otp`. Configure the Supabase email template to display its OTP token (`{{ .Token }}`), not only a confirmation link. Supabase Auth verifies the OTP; the API stores only a hashed opaque session token and hashed CSRF token associated with the teacher profile. Teacher mark entry is available only in **My Results**: `GET /api/teacher/result-entry` returns the teacher's assigned classes, subjects, and full class roster; `PUT /api/teacher/results` validates the complete roster and upserts marks. The API recalculates subject ranks and student-term summaries on every save. The former per-student report endpoints are retired so teachers cannot view or edit another teacher's subject results. Teacher state is not stored in `localStorage`.
 
 The session cookie is named `eagles_session`, contains an opaque random token, and stores only
 SHA-256 token hashes in `auth_sessions`. Sessions have a 30-minute idle timeout and an 8-hour
@@ -114,7 +151,8 @@ Cookie policy:
 - `__Host-` is not used because the approved frontend is documented as a separately deployed
   origin and the cookie must be readable from the API deployment.
 - Production frontend deployments must set the `eagles-api-base` meta tag in
-  `login.html`, `admin-dashboard.html`, `teacher-dashboard.html`, and `reports.html` to the backend HTTP/HTTPS origin, for example
+  `login.html`, `admin-dashboard.html`, `teacher-dashboard.html`, `analysis.html`, and
+  `set-password.html` to the backend HTTP/HTTPS origin, for example
   `<meta name="eagles-api-base" content="https://api.example">`. The frontend reports a clear
   configuration error if this is missing or invalid rather than assuming the frontend origin.
   Localhost development defaults to port `3000` on the same loopback hostname as the frontend,
@@ -129,14 +167,19 @@ per-session `X-CSRF-Token` returned at login. Admin and teacher CSRF tokens are 
 in the tab's `sessionStorage`; only their SHA-256 hashes are stored in the corresponding session tables.
 
 The application must never accept or use a user, role, or teacher ID supplied in request data.
-Authentication and result-write authorization are enforced by the API. Database actor attribution
-and least-privilege production role design remain separate operational requirements.
+Authentication and result-write authorization are enforced by the API. The reporting RLS policies
+also depend on transaction-local identity settings set by trusted backend code. The runtime
+`DATABASE_URL` role must not be a PostgreSQL superuser or have `BYPASSRLS`; those roles bypass even
+forced row-level security. Verify this role configuration before relying on RLS in deployment.
+Database actor attribution and least-privilege production role design remain separate operational
+requirements.
 
 Provisioning creates the first administrator at the 001/002 migration checkpoint, but login
 requires migration `003_auth_security.sql`, and session creation also requires
 `005_auth_session_activity.sql`. The dashboard name and reporting-period statistics also require
 `004_academic_period_uniqueness.sql`, `006_admin_display_name.sql`, and
-`007_academic_calendar_records.sql`. The application does not apply migrations automatically.
+`007_academic_calendar_records.sql`, and `011_reporting_workflow.sql` for teacher reports. The
+application does not apply migrations automatically.
 Apply these migrations only through the separately reviewed migration procedure for the
 intended database.
 
@@ -185,20 +228,12 @@ Migration `007_academic_calendar_records.sql` adds timestamps and normalized uni
 
 Migration `008_teacher_workflows.sql` is prepared but has not been applied. It backfills teacher names, email, and active status from existing teacher/user rows and fails closed if a profile has a blank name. It preserves existing class-based assignment and mark records while allowing new period-only assignments. Review the migration and confirm the intended database and backup before applying it; teacher APIs require migration 008.
 
+Migration `011_reporting_workflow.sql` is prepared but has not been applied. It changes the canonical mark key to include class, backfills compatible legacy results, adds generated grades/positions and report-summary storage, and enables forced RLS policies. Review legacy duplicates and confirm the intended database, non-superuser runtime role, and backup before applying it; the new My Results and Admin Reports views require migration 011.
+
 Unit tests do not connect to a database, execute migrations, or contact Supabase; Supabase Auth requests are stubbed in tests. Do not execute migrations against production or a persistent development database without a separately reviewed, explicitly authorized migration procedure and verified backup. No subject-to-form offerings or user-role backfills are guessed by migration 002.
 
 Do not use Docker volume removal, broad cleanup commands, or cleanup scripts for this environment. A mismatched or existing local volume is a stop condition and must not be deleted or reset by the harness. No PostgreSQL integration test was run as part of this implementation.
 
 ## Teacher result-write authorization
 
-Teacher result writes currently run in one transaction:
-
-1. Validate the authenticated actor and role.
-2. Verify that the teacher owns the assignment and that it is active.
-3. Confirm the exact student enrollment, class, and academic year.
-4. Apply the enrollment status/date policy.
-5. Lock and check the term's `is_open` value.
-6. Upsert the teacher's result without allowing another teacher's stored result to be overwritten.
-7. Handle conflicts explicitly and rely on the existing composite foreign keys, uniqueness constraints, and mark-range checks as final database safeguards.
-
-The backend enforces result write permissions; frontend validation is only a usability layer. Teacher-submitted result records live in `teacher_subject_results`; legacy `student_subject_marks` remain readable in previews and are not changed by this workflow.
+Teacher class-result saves run in one transaction. They validate the authenticated teacher, active subject assignment, open term, exact class roster, and 0–100 marks before upserting into `student_subject_marks`. Grades are generated in PostgreSQL; subject positions use `rank()` per class/subject/term, and report summaries are refreshed across all expected class subjects. The backend checks assignment ownership and the RLS policies apply the same teacher scope to mark reads and writes. Frontend validation remains a usability layer, not an authorization boundary.

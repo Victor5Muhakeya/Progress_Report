@@ -50,55 +50,28 @@
                     <span class="form-mark" aria-hidden="true">ER</span>
                     <p class="eyebrow">Eagles Rising</p>
                     <h2>Sign in to your workspace</h2>
-                    <p id="formDescription">Choose your role to continue securely.</p>
+                    <p id="formDescription">Use your email and password to continue securely.</p>
                 </div>
 
                 <form class="login-form" id="loginForm" novalidate>
-                    <fieldset class="role-selector">
-                        <legend>Sign in as</legend>
-                        <label class="role-option is-selected"><input type="radio" name="role" value="administrator" checked><span>Administrator</span></label>
-                        <label class="role-option"><input type="radio" name="role" value="teacher"><span>Teacher</span></label>
-                    </fieldset>
-                    <div class="role-panel" id="administratorPanel">
                     <div class="field">
-                        <label for="administratorEmail">Email</label>
-                        <input id="administratorEmail" name="administratorEmail" type="email" autocomplete="username" required>
+                        <label for="loginEmail">Email</label>
+                        <input id="loginEmail" name="email" type="email" autocomplete="username" required>
                     </div>
                     <div class="field">
-                        <label for="administratorPassword">Password</label>
+                        <label for="loginPassword">Password</label>
                         <div class="password-input-wrap">
-                            <input id="administratorPassword" name="administratorPassword" type="password" autocomplete="current-password" required>
-                            <button class="password-toggle" type="button" data-password-toggle="administratorPassword" aria-label="Show password">Show</button>
+                            <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
+                            <button class="password-toggle" type="button" data-password-toggle="loginPassword" aria-label="Show password">Show</button>
                         </div>
-                    </div>
-                    <div class="form-options">
-                        <a href="mailto:admin@eaglesrising.edu" class="help-link">Need help?</a>
                     </div>
                     <button class="login-button" id="loginButton" type="submit"><span class="button-label">Sign in <span aria-hidden="true">↗</span></span><span class="login-loader" aria-hidden="true"><i></i><i></i><i></i></span></button>
-                    </div>
-                    <div class="role-panel" id="teacherPanel" hidden>
-                        <div class="field">
-                            <label for="teacherEmail">Email</label>
-                            <input id="teacherEmail" name="teacherEmail" type="email" autocomplete="email" disabled>
-                        </div>
-                        <button class="login-button secondary-action" id="requestOtpButton" type="button"><span class="button-label">Send OTP</span><span class="login-loader" aria-hidden="true"><i></i><i></i><i></i></span></button>
-                        <div class="otp-panel" id="otpPanel" hidden>
-                            <div class="field">
-                                <label for="teacherOtp">One-time password</label>
-                                <input id="teacherOtp" name="teacherOtp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" disabled>
-                            </div>
-                            <div class="otp-actions">
-                                <button class="text-button" id="resendOtpButton" type="button" disabled>Resend OTP</button>
-                                <span class="otp-status" id="otpStatus">A one-time password is sent to your email.</span>
-                            </div>
-                            <button class="login-button" id="verifyOtpButton" type="button" disabled><span class="button-label">Verify OTP</span><span class="login-loader" aria-hidden="true"><i></i><i></i><i></i></span></button>
-                        </div>
-                    </div>
                     <p class="login-message" id="loginMessage" role="alert" aria-live="polite"></p>
                 </form>
 
+                <a class="help-link" href="set-password.html">First time teacher? Check your email for your sign-in link.</a>
                 <a class="back-link" href="index.html"><span aria-hidden="true">←</span> Back to welcome page</a>
-                <p class="demo-note">Teacher access requires an active staff account.</p>
+                <p class="demo-note">Teacher access requires an active staff account and a password.</p>
             </div>
         </section>
     </main>

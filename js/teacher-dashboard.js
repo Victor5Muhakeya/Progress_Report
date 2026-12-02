@@ -6,7 +6,8 @@
         profile: "My Profile",
         classes: "My Classes",
         subjects: "My Subjects",
-        progress: "Submission Progress",
+        students: "My Students",
+        results: "My Results",
         logout: "Logout"
     };
     const sidebar = document.getElementById("sidebar");
@@ -16,8 +17,21 @@
     const content = document.getElementById("content");
     const viewCrumb = document.getElementById("viewCrumb");
     const viewAnnouncement = document.getElementById("viewAnnouncement");
-    const data = { teacher: null, academicYear: null, term: null, classes: [], subjects: [], progress: null };
+    const data = { teacher: null, academicYear: null, term: null, classes: [], subjects: [], students: [] };
+    const resultEntry = {
+        terms: [],
+        period: null,
+        classes: [],
+        classId: "",
+        subjects: [],
+        subjectId: "",
+        students: [],
+        loading: false,
+        saving: false,
+        error: ""
+    };
     let activeView = "overview";
+    let resultEntryRequest = 0;
 
     function escapeHtml(value) {
         return String(value ?? "").replace(/[&<>"']/g, character => ({
@@ -60,26 +74,22 @@
 
     function renderOverview() {
         const uniqueSubjects = new Set(data.subjects.map(subject => subject.id)).size;
-        const learnerCount = data.classes.reduce((total, item) => total + Number(item.studentCount || 0), 0);
-        const progress = data.progress || { expected: 0, entered: 0, pending: 0 };
-        const percent = progress.expected ? Math.round(progress.entered / progress.expected * 100) : 0;
         return `
             <section class="welcome-panel" aria-labelledby="welcomeTitle">
-                <div><p class="eyebrow">Your teaching workspace</p><h1 id="welcomeTitle">Welcome, ${escapeHtml(data.teacher.name || data.teacher.email)}</h1><p>Live assignments for ${escapeHtml(data.academicYear?.label || "no active academic year")} · ${escapeHtml(data.term?.name || "no active term")}.</p></div>
+                <div><p class="eyebrow">Your teaching workspace</p><h1 id="welcomeTitle">Welcome, ${escapeHtml(data.teacher.name)}</h1><p>${escapeHtml(data.teacher.email)} · ${escapeHtml(data.academicYear?.label || "no active academic year")} · ${escapeHtml(data.term?.name || "no active term")}.</p></div>
                 <div class="welcome-staff">Staff ID <strong>${escapeHtml(data.teacher.staffId || "—")}</strong></div>
             </section>
             <section class="stats-grid" aria-label="Teaching overview">
                 ${stat("Assigned classes", data.classes.length, "For the active year and term")}
                 ${stat("Assigned subjects", uniqueSubjects, "Subjects assigned to you")}
-                ${stat("Learners in your classes", learnerCount, "Active year enrollments")}
-                ${stat("Results entered", progress.entered, "For your assigned subjects")}
-                ${stat("Results pending", progress.pending, "Still to be entered")}
+                ${stat("My students", data.students.length, "In your assigned classes")}
             </section>
             <div class="dashboard-grid">
                 <section class="panel"><div class="panel-heading"><div><h2>Your classes</h2><p>Assigned classes and current enrollment</p></div></div>${classList()}</section>
-                <section class="panel"><div class="panel-heading"><div><h2>Your results progress</h2><p>${progress.entered} of ${progress.expected} results entered</p></div></div>
-                    <div class="progress-track" role="progressbar" aria-label="Your results entered" aria-valuemin="0" aria-valuemax="${progress.expected}" aria-valuenow="${progress.entered}"><span style="width: ${percent}%"></span></div>
-                    <p class="progress-value">${percent}% complete · ${progress.pending} pending</p>
+                <section class="panel"><div class="panel-heading"><div><h2>Your subjects</h2><p>Active assignments for the current year and term</p></div></div>
+                    <div class="table-scroll"><table><thead><tr><th>Subject</th><th>Classes</th></tr></thead><tbody>${data.subjects.length
+                        ? [...new Map(data.subjects.map(subject => [subject.id, subject])).values()].map(subject => `<tr><td class="primary-cell">${escapeHtml(subject.name)}</td><td>${escapeHtml([...new Set(data.subjects.filter(item => item.id === subject.id).map(item => item.className || "All enrolled classes"))].join(", "))}</td></tr>`).join("")
+                        : '<tr><td class="empty-state" colspan="2">No subjects are assigned for the active year and term.</td></tr>'}</tbody></table></div>
                 </section>
             </div>`;
     }
@@ -99,6 +109,20 @@
             <section class="panel" aria-label="Assigned classes">${classList()}</section>`;
     }
 
+    function renderStudents() {
+        const rows = data.students.map(student => `<tr>
+            <td class="primary-cell">${escapeHtml(student.fullName)}</td>
+            <td>${escapeHtml(student.admissionNumber)}</td>
+            <td>${escapeHtml(student.className)}</td>
+        </tr>`).join("");
+        return `${heading("My Students", `${data.students.length} students in your assigned classes.`)}
+            <div class="table-card"><div class="table-scroll"><table>
+                <caption class="sr-only">Students in your assigned classes</caption>
+                <thead><tr><th>Student</th><th>Admission number</th><th>Class</th></tr></thead>
+                <tbody>${rows || '<tr><td class="empty-state" colspan="3">No students are enrolled in your assigned classes.</td></tr>'}</tbody>
+            </table></div></div>`;
+    }
+
     function renderSubjects() {
         const rows = subjectList();
         return `${heading("My Subjects", "Only your active-period subject assignments are listed.")}
@@ -109,16 +133,207 @@
             </table></div></div>`;
     }
 
-    function renderProgress() {
-        const progress = data.progress || { expected: 0, entered: 0, pending: 0 };
-        const percent = progress.expected ? Math.round(progress.entered / progress.expected * 100) : 0;
-        return `${heading("Submission Progress", "Result-entry progress for your assigned subjects and current enrollments.")}
-            <section class="panel">
-                <div class="section-heading"><h2>${escapeHtml(data.academicYear?.label || "No active year")} · ${escapeHtml(data.term?.name || "No active term")}</h2></div>
-                <div class="progress-track" role="progressbar" aria-label="Results entered" aria-valuemin="0" aria-valuemax="${progress.expected}" aria-valuenow="${progress.entered}"><span style="width: ${percent}%"></span></div>
-                <p class="progress-value">${progress.entered} of ${progress.expected} results entered (${percent}%)</p>
-                <div class="detail-list"><div class="detail-item"><span>Entered</span><strong>${progress.entered} results</strong></div><div class="detail-item"><span>Pending</span><strong>${progress.pending} results</strong></div></div>
+    function renderResults() {
+        const terms = resultEntry.terms.map(term => `
+            <option value="${escapeHtml(term.termId)}"
+                ${resultEntry.period?.termId === term.termId ? "selected" : ""}>
+                ${escapeHtml(`${term.termName} / ${term.academicYear}`)}${term.isOpen ? "" : " · Closed"}
+            </option>`).join("");
+        const classes = resultEntry.classes.map(item => `
+            <option value="${escapeHtml(item.id)}" ${resultEntry.classId === item.id ? "selected" : ""}>
+                ${escapeHtml(`${item.name}${item.stream ? ` · ${item.stream}` : ""}`)}
+            </option>`).join("");
+        const subjects = resultEntry.subjects.map(item => `
+            <option value="${escapeHtml(item.id)}" ${resultEntry.subjectId === item.id ? "selected" : ""}>
+                ${escapeHtml(item.name)}
+            </option>`).join("");
+        const rows = resultEntry.students.map(student => {
+            const mark = student.mark === null || student.mark === undefined ? "" : student.mark;
+            const autoRemark = mark === "" ? "" : student.autoRemark;
+            const customRemark = student.remark || "";
+            const remark = customRemark || autoRemark;
+            return `<tr data-result-row data-student-id="${escapeHtml(student.id)}">
+                <td class="primary-cell">${escapeHtml(student.fullName)}</td>
+                <td>${escapeHtml(student.admissionNumber)}</td>
+                <td><input class="form-control result-mark" data-result-mark type="number" min="0" max="100" step="any"
+                    value="${escapeHtml(mark)}" aria-label="Mark for ${escapeHtml(student.fullName)}" required></td>
+                <td><strong data-result-grade>${mark === "" ? "—" : escapeHtml(gradeFor(mark))}</strong></td>
+                <td><strong data-result-position>${escapeHtml(student.position || "—")}</strong></td>
+                <td><input class="form-control result-remark" data-result-remark
+                    data-auto-remark="${escapeHtml(autoRemark)}"
+                    data-auto-filled="${customRemark ? "false" : "true"}"
+                    value="${escapeHtml(remark)}" maxlength="1000"
+                    aria-label="Teacher's remark for ${escapeHtml(student.fullName)}"
+                    placeholder="${escapeHtml(autoRemark || "Optional")}" ></td>
+            </tr>`;
+        }).join("");
+        const canSave = resultEntry.period?.isOpen &&
+            resultEntry.classId && resultEntry.subjectId && resultEntry.students.length > 0;
+        return `${heading("My Results", "Enter marks for every student in a class and subject assigned to you.")}
+            <section class="panel results-entry-panel">
+                <div class="results-entry-filters">
+                    <label>Term
+                        <select class="form-control" data-result-term aria-label="Term">
+                            <option value="">Select a term</option>${terms}
+                        </select>
+                    </label>
+                    <label>Class
+                        <select class="form-control" data-result-class aria-label="Class"
+                            ${resultEntry.period ? "" : "disabled"}>
+                            <option value="">Select a class</option>${classes}
+                        </select>
+                    </label>
+                    <label>Subject
+                        <select class="form-control" data-result-subject aria-label="Subject"
+                            ${resultEntry.classId ? "" : "disabled"}>
+                            <option value="">Select a subject</option>${subjects}
+                        </select>
+                    </label>
+                </div>
+                ${resultEntry.error ? `<p class="form-error" role="alert">${escapeHtml(resultEntry.error)}</p>` : ""}
+                ${resultEntry.loading ? `<p class="form-help">Loading assigned classes and results…</p>` : ""}
+                ${resultEntry.period && !resultEntry.period.isOpen
+                    ? `<p class="form-help">This term is closed. Marks can only be saved to an open term.</p>` : ""}
+                ${resultEntry.subjectId ? `<div class="table-scroll">
+                    <table class="results-entry-table">
+                        <thead><tr><th>Student</th><th>Admission no.</th><th>Mark</th><th>Grade</th><th>Position</th><th>Teacher's remark</th></tr></thead>
+                        <tbody>${rows || `<tr><td class="empty-state" colspan="6">No active students are enrolled in this class.</td></tr>`}</tbody>
+                    </table>
+                </div>
+                <div class="results-entry-actions">
+                    <span class="form-help">Grades and positions are calculated automatically. The suggested remark follows the grading scale; you can replace it with a custom remark.</span>
+                    <button class="button button-primary" type="button" data-save-class-results
+                        ${canSave && !resultEntry.saving ? "" : "disabled"}>
+                        ${resultEntry.saving ? "Saving…" : "Save class results"}
+                    </button>
+                </div>` : `<p class="form-help">Choose a term, class, and one of your assigned subjects to load the class list.</p>`}
             </section>`;
+    }
+
+    async function loadResultEntry(filters = {}) {
+        const requestId = ++resultEntryRequest;
+        resultEntry.loading = true;
+        resultEntry.error = "";
+        resultEntry.classId = filters.classId || "";
+        resultEntry.subjectId = filters.subjectId || "";
+        if (activeView === "results") content.innerHTML = renderResults();
+        try {
+            const payload = await window.EaglesAuth.teacherResultEntry(filters);
+            if (requestId !== resultEntryRequest) return;
+            resultEntry.terms = payload.terms || [];
+            resultEntry.period = payload.period;
+            resultEntry.classes = payload.classes || [];
+            resultEntry.subjects = payload.subjects || [];
+            resultEntry.students = payload.students || [];
+        } catch (error) {
+            if (requestId !== resultEntryRequest) return;
+            resultEntry.error = error.message || "Results could not be loaded.";
+        } finally {
+            if (requestId === resultEntryRequest) {
+                resultEntry.loading = false;
+                if (activeView === "results") content.innerHTML = renderResults();
+                updateResultPreviews();
+            }
+        }
+    }
+
+    function updateResultPreviews() {
+        const rows = [...content.querySelectorAll("[data-result-row]")];
+        const marked = rows.map(row => {
+            const markInput = row.querySelector("[data-result-mark]");
+            const value = markInput.value.trim();
+            const mark = value === "" ? null : Number(value);
+            return {
+                row,
+                mark: Number.isFinite(mark) && mark >= 0 && mark <= 100 ? mark : null
+            };
+        });
+        const sortedMarks = marked
+            .filter(item => item.mark !== null)
+            .map(item => item.mark)
+            .sort((first, second) => second - first);
+        marked.forEach(({ row, mark }) => {
+            const gradeElement = row.querySelector("[data-result-grade]");
+            const positionElement = row.querySelector("[data-result-position]");
+            const remarkInput = row.querySelector("[data-result-remark]");
+            const autoRemark = mark === null ? "" : remarkForMark(mark);
+            gradeElement.textContent = mark === null ? "—" : gradeFor(mark);
+            positionElement.textContent = mark === null
+                ? "—"
+                : String(sortedMarks.indexOf(mark) + 1);
+            if (remarkInput.dataset.autoFilled === "true" || !remarkInput.value.trim()) {
+                remarkInput.value = autoRemark;
+                remarkInput.dataset.autoFilled = "true";
+            }
+            remarkInput.dataset.autoRemark = autoRemark;
+            remarkInput.placeholder = autoRemark || "Optional";
+        });
+    }
+
+    function gradeFor(mark) {
+        const score = Number(mark);
+        if (!Number.isFinite(score) || score < 0 || score > 100) return "—";
+        if (score >= 85) return "A";
+        if (score >= 75) return "B";
+        if (score >= 65) return "C";
+        if (score >= 50) return "D";
+        return "F";
+    }
+
+    function remarkForMark(mark) {
+        return ({
+            A: "Excellent",
+            B: "Very Good",
+            C: "Good",
+            D: "Average",
+            F: "F"
+        })[gradeFor(mark)] || "";
+    }
+
+    async function saveClassResults() {
+        const rows = [...content.querySelectorAll("[data-result-row]")];
+        const results = rows.map(row => {
+            const markValue = row.querySelector("[data-result-mark]").value.trim();
+            const remarkInput = row.querySelector("[data-result-remark]");
+            return {
+                studentId: row.dataset.studentId,
+                mark: markValue === "" ? NaN : Number(markValue),
+                remark: remarkInput.dataset.autoFilled === "true"
+                    ? ""
+                    : remarkInput.value.trim()
+            };
+        });
+        if (!results.length || results.some(result =>
+            !Number.isFinite(result.mark) || result.mark < 0 || result.mark > 100
+        )) {
+            resultEntry.error = "Enter a numeric mark from 0 to 100 for every student.";
+            content.innerHTML = renderResults();
+            updateResultPreviews();
+            return;
+        }
+        resultEntry.saving = true;
+        resultEntry.error = "";
+        content.innerHTML = renderResults();
+        try {
+            await window.EaglesAuth.saveTeacherClassResults({
+                termId: resultEntry.period.termId,
+                classId: resultEntry.classId,
+                subjectId: resultEntry.subjectId,
+                rows: results
+            });
+            await loadResultEntry({
+                termId: resultEntry.period.termId,
+                classId: resultEntry.classId,
+                subjectId: resultEntry.subjectId
+            });
+            resultEntry.error = "";
+        } catch (error) {
+            resultEntry.error = error.message || "Class results could not be saved.";
+        } finally {
+            resultEntry.saving = false;
+            if (activeView === "results") content.innerHTML = renderResults();
+            updateResultPreviews();
+        }
     }
 
     function renderLogout() {
@@ -131,7 +346,8 @@
         profile: renderProfile,
         classes: renderClasses,
         subjects: renderSubjects,
-        progress: renderProgress,
+        students: renderStudents,
+        results: renderResults,
         logout: renderLogout
     };
 
@@ -155,6 +371,7 @@
             else button.removeAttribute("aria-current");
         });
         setMenuOpen(false);
+        if (view === "results" && !resultEntry.terms.length) loadResultEntry();
     }
 
     function showLoadError(error) {
@@ -174,21 +391,22 @@
             data.teacher = body.teacherProfile;
             data.academicYear = body.academicYear;
             data.term = body.term;
-            const [classes, subjects, progress] = await Promise.all([
+            const [classes, subjects, students] = await Promise.all([
                 window.EaglesAuth.teacherClasses(),
                 window.EaglesAuth.teacherSubjects(),
-                window.EaglesAuth.teacherProgress()
+                window.EaglesAuth.teacherStudents()
             ]);
             data.classes = classes;
             data.subjects = subjects;
-            data.progress = progress;
+            data.students = students;
             const periodYear = data.academicYear?.label || "Not set";
             const periodTerm = data.term?.name || "Not set";
             document.getElementById("academicYear").textContent = periodYear;
             document.getElementById("currentTerm").textContent = periodTerm;
-            document.getElementById("teacherName").textContent = data.teacher.name || data.teacher.email;
+            document.getElementById("teacherName").textContent = data.teacher.name;
+            document.getElementById("teacherEmail").textContent = data.teacher.email;
             document.getElementById("teacherStaffId").textContent = data.teacher.staffId || "Teacher";
-            document.getElementById("teacherInitials").textContent = (data.teacher.name || data.teacher.email)
+            document.getElementById("teacherInitials").textContent = data.teacher.name
                 .split(/\s+/).map(part => part[0]).slice(0, 2).join("").toUpperCase();
             showView(activeView);
         } catch (error) {
@@ -205,7 +423,35 @@
     document.addEventListener("keydown", event => {
         if (event.key === "Escape") setMenuOpen(false);
     });
+    content.addEventListener("change", event => {
+        const target = event.target;
+        if (target.matches("[data-result-term]") && target.value) {
+            loadResultEntry({ termId: target.value });
+        } else if (target.matches("[data-result-class]") && target.value) {
+            loadResultEntry({
+                termId: resultEntry.period?.termId,
+                classId: target.value
+            });
+        } else if (target.matches("[data-result-subject]") && target.value) {
+            loadResultEntry({
+                termId: resultEntry.period?.termId,
+                classId: resultEntry.classId,
+                subjectId: target.value
+            });
+        }
+    });
+    content.addEventListener("input", event => {
+        if (event.target.matches("[data-result-mark]")) {
+            updateResultPreviews();
+        } else if (event.target.matches("[data-result-remark]")) {
+            event.target.dataset.autoFilled = "false";
+        }
+    });
     content.addEventListener("click", async event => {
+        if (event.target.closest("[data-save-class-results]")) {
+            await saveClassResults();
+            return;
+        }
         if (event.target.closest("#retryTeacherLoad")) {
             initialize();
             return;

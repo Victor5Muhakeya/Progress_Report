@@ -54,6 +54,16 @@
     let classRecordsLoading = false;
     let classRecordsError = null;
     let studentClassFilter = "";
+    let reportData = null;
+    let reportFilters = { academicYearId: "", termId: "", classId: "", subjectId: "", search: "" };
+    let reportSelectedKey = "";
+    let reportSelectedKeys = new Set();
+    let printPreviewReports = null;
+    let printPreviewShowGradeSummary = false;
+    let performanceReportLookup = new Map();
+    let reportLoading = false;
+    let reportError = null;
+    let reportRequest = 0;
     let toastTimer;
     let editing = null;
 
@@ -67,7 +77,7 @@
         assignments: { title: "Teacher assignments", description: "Assign active teachers to a class, subject, and academic year." },
         marks: { title: "Marks & results", description: "Review and maintain school-wide marks. Grades use the school's A–F grading scale." },
         performance: { title: "Performance analysis", description: "Explore saved results by class, subject, and reporting period." },
-        completion: { title: "Reports & completion", description: "Track mark-entry completion against active teacher assignments and enrolled students." },
+        completion: { title: "Reports", description: "Review complete and incomplete student reports for every class and teacher." },
         audit: { title: "Audit logs", description: "Review recorded administrative activity." },
         settings: { title: "System settings", description: "View school configuration." }
     };
@@ -159,7 +169,6 @@
             ? "Live statistics could not be loaded"
             : "Loading live statistics…";
         const statsNote = overviewStats ? "From the school database" : unavailableNote;
-        // TODO: Reports Pending - implement after teacher report submission.
         content.innerHTML = `${heading("overview")}
             ${overviewStatsError ? `<p class="form-error" role="alert">${esc(overviewStatsError.message)}</p>` : ""}
             <section class="stats-grid" aria-label="School statistics">
@@ -169,12 +178,13 @@
                 ${statCard("Active subjects", stats?.activeSubjects ?? "—", statsNote, "▧")}
                 ${statCard("Active year", stats?.academicYear || "No active year", statsNote, "◷")}
                 ${statCard("Active term", stats?.reportingTerm || "No active term", stats?.reportingTerm ? "Open for mark entry" : statsNote, "◷")}
-                ${statCard("Reports complete", stats?.reportsComplete ?? "—", statsNote, "✓")}
-                ${statCard("Reports pending · Coming soon", "0", "Reporting will be available after teacher submissions.", "…")}
+                ${statCard("Total mark rows", stats?.totalMarkRows ?? "—", statsNote, "✎")}
+                ${statCard("Completed reports", stats?.reportsComplete ?? "—", "All assigned class subjects have marks", "✓")}
+                ${statCard("Incomplete reports", stats?.reportsPending ?? "—", "At least one assigned subject is missing", "…")}
             </section>
             <section class="panel">
                 <div class="panel-heading"><div><h2>Performance analysis</h2><p>Charts and results are based on saved student reports.</p></div><a class="button button-outline" href="analysis.html">Open analysis</a></div>
-                <p>No data yet. Add classes, students and reports to see analysis.</p>
+                <p>Review saved marks and completed or incomplete student reports.</p>
             </section>`;
     }
 
@@ -314,14 +324,19 @@
                 formError.textContent = "Select at least one subject";
                 return;
             }
+            const resetPassword = form.elements.namedItem("resetPassword")?.value || "";
+            if (resetPassword && (resetPassword.length < 8 || resetPassword.length > 128)) {
+                formError.textContent = "Password must be between 8 and 128 characters.";
+                return;
+            }
             const saveButton = document.getElementById("saveRecordButton");
             saveButton.disabled = true;
             try {
-                await window.EaglesAuth.updateTeacherSubjects(editing.id, subjectIds);
+                await window.EaglesAuth.updateTeacherSubjects(editing.id, subjectIds, resetPassword);
                 teacherRecordsLoaded = false;
                 teacherRecordsError = null;
                 dialog.close();
-                showToast("Teacher subjects updated");
+                showToast(resetPassword ? "Teacher updated and password reset." : "Teacher subjects updated.");
                 if (activeView === "teachers") renderTeachers();
             } catch (error) {
                 formError.textContent = error.message || "Teacher subjects could not be updated.";
@@ -469,12 +484,12 @@
                 <td>${esc(teacher.email)}<span class="secondary-cell">${esc(teacher.phone || "No phone recorded")}</span></td>
                 <td>${esc(subjects || "No active-term subjects")}</td>
                 <td><span class="status-pill ${teacher.status === "active" ? "active" : "inactive"}">${esc(teacher.status)}</span></td>
-                <td><button class="text-action" type="button" data-edit-teacher-subjects="${esc(teacher.id)}">Edit subjects</button><button class="text-action" type="button" data-resend-teacher-invite="${esc(teacher.id)}">Resend Invite</button></td>
+                <td><button class="text-action" type="button" data-edit-teacher-subjects="${esc(teacher.id)}">Edit teacher</button><button class="text-action" type="button" data-resend-teacher-invite="${esc(teacher.id)}">Resend Invite</button></td>
             </tr>`;
         }).join("");
         content.innerHTML = `${heading("teachers")}
             <section class="panel" aria-labelledby="createTeacherHeading">
-                <div class="panel-heading"><div><h2 id="createTeacherHeading">Add teacher</h2><p>Creates a staff profile, assigns subjects for the active year and term, and sends an email OTP invite.</p></div></div>
+                <div class="panel-heading"><div><h2 id="createTeacherHeading">Add teacher</h2><p>Creates a staff profile, assigns subjects for the active year and term, and sends a sign-in link.</p></div></div>
                 <form id="teacherCreateForm" novalidate>
                     <div class="form-grid">
                         <div class="form-field"><label for="teacherFirstName">First name</label><input class="form-control" id="teacherFirstName" name="firstName" required maxlength="100"></div>
@@ -503,9 +518,9 @@
 
     function openTeacherSubjectEditor(teacher) {
         editing = { type: "teacher-subjects", id: teacher.id };
-        document.getElementById("dialogEyebrow").textContent = "Teacher subjects";
-        document.getElementById("dialogTitle").textContent = `Edit subjects for ${[teacher.firstName, teacher.lastName].filter(Boolean).join(" ")}`;
-        document.getElementById("saveRecordButton").textContent = "Save subjects";
+        document.getElementById("dialogEyebrow").textContent = "Edit teacher";
+        document.getElementById("dialogTitle").textContent = `Edit ${[teacher.firstName, teacher.lastName].filter(Boolean).join(" ")}`;
+        document.getElementById("saveRecordButton").textContent = "Save changes";
         formError.textContent = "";
         const selectedIds = new Set((teacher.subjects || []).map(subject => subject.id));
         const available = [...teacherSubjects];
@@ -521,7 +536,11 @@
                 ${renderSubjectCheckboxes(available, selectedIds, inactiveIds, "edit-teacher-subject")}
             </div>
             <span class="form-help">Current assignments are preselected.</span>
-        </fieldset></div>`;
+        </fieldset><div class="form-field wide">
+            <label for="teacher-reset-password">Reset password (optional)</label>
+            <input class="form-control" id="teacher-reset-password" name="resetPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+            <span class="form-help">Leave blank to keep the current password.</span>
+        </div></div>`;
         dialog.showModal();
     }
 
@@ -597,7 +616,7 @@
                 status: formData.get("status")
             });
             if (result.emailSent === false) {
-                const message = `Teacher created, but OTP email could not be sent: ${result.emailError || "Unknown Supabase Auth error."}`;
+                const message = `Teacher created, but sign-in link could not be sent: ${result.emailError || "Unknown Supabase Auth error."}`;
                 errorElement.textContent = message;
                 showToast(message);
             } else {
@@ -988,19 +1007,39 @@
             const learnerGroups = new Map();
             results.forEach(row => {
                 const learner = learnerGroups.get(row.studentId) || {
+                    studentId: row.studentId,
                     name: row.studentName,
                     admissionNumber: row.admissionNumber,
                     className: row.className,
+                    classId: row.classId,
                     marks: []
                 };
                 learner.marks.push(Number(row.mark));
                 learnerGroups.set(row.studentId, learner);
             });
             const tableRows = [...learnerGroups.values()]
-                .sort((first, second) => first.name.localeCompare(second.name))
+                .sort((first, second) => {
+                    const averageDifference = average(second.marks) - average(first.marks);
+                    if (averageDifference) return averageDifference;
+                    const firstPosition = performanceReportLookup.get(`${first.studentId}:${first.classId}`)?.overallPosition ?? Infinity;
+                    const secondPosition = performanceReportLookup.get(`${second.studentId}:${second.classId}`)?.overallPosition ?? Infinity;
+                    return firstPosition - secondPosition ||
+                        first.name.localeCompare(second.name, undefined, { sensitivity: "base" });
+                })
                 .map(learner => {
                     const mean = average(learner.marks);
-                    return `<tr><td>${esc(learner.name)}</td><td>${esc(learner.admissionNumber)}</td><td>${esc(learner.className)}</td><td>${learner.marks.length}</td><td>${mean.toFixed(1)}%</td><td>${gradeFor(mean)}</td></tr>`;
+                    const report = performanceReportLookup.get(`${learner.studentId}:${learner.classId}`);
+                    return `<tr>
+                        <td>${esc(report?.overallPosition ?? "-")}</td>
+                        <td>${esc(learner.name)}</td>
+                        <td>${esc(learner.admissionNumber)}</td>
+                        <td>${esc(learner.className)}</td>
+                        <td>${learner.marks.length}</td>
+                        <td>${mean.toFixed(1)}%</td>
+                        <td>${gradeFor(mean)}</td>
+                        <td><button class="button button-outline button-small" type="button"
+                            data-performance-report="${esc(`${learner.studentId}:${learner.classId}`)}">View Report</button></td>
+                    </tr>`;
                 }).join("");
             output.innerHTML = `
                 <section class="stats-grid">
@@ -1017,20 +1056,38 @@
                     ${panel("Average by subject", "Saved results matching these filters", svgBars(subjectAverages, { label: "Average by subject" }))}
                 </div>
                 <section class="panel"><div class="panel-heading"><div><h2>Learner results</h2><p>Only saved results matching the selected class, subject, and period are shown.</p></div></div>
-                    <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Learner</th><th>Admission no.</th><th>Class</th><th>Results</th><th>Average</th><th>Grade</th></tr></thead><tbody>${tableRows}</tbody></table></div></div>
+                    <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Position</th><th>Learner</th><th>Admission no.</th><th>Class</th><th>Results</th><th>Average</th><th>Grade</th><th>Report</th></tr></thead><tbody>${tableRows}</tbody></table></div></div>
                 </section>`;
         };
-        const refresh = async () => {
+        const reportTermId = () => {
+            if (termSelect.value) return termSelect.value;
+            const availableTerms = metadata.terms.filter(term =>
+                !yearSelect.value || term.academicYearId === yearSelect.value
+            );
+            return availableTerms.find(term => term.id === metadata.activeTermId)?.id ||
+                availableTerms[0]?.id || "";
+        };
+        const refresh = async initialPayload => {
             const current = ++requestSequence;
             output.innerHTML = "<p>Loading saved results…</p>";
             try {
-                const payload = await window.EaglesPerformance.load({
-                    academicYearId: yearSelect.value,
-                    termId: termSelect.value,
-                    classId: classSelect.value,
-                    subjectId: subjectSelect.value
-                });
+                const termId = reportTermId();
+                const [payload, reportPayload] = await Promise.all([
+                    initialPayload ? Promise.resolve(initialPayload) : window.EaglesPerformance.load({
+                        academicYearId: yearSelect.value,
+                        termId: termSelect.value,
+                        classId: classSelect.value,
+                        subjectId: subjectSelect.value
+                    }),
+                    termId ? window.EaglesAuth.adminReports({
+                        termId,
+                        classId: classSelect.value
+                    }) : Promise.resolve({ reports: [] })
+                ]);
                 if (current !== requestSequence) return;
+                performanceReportLookup = new Map(reportPayload.reports.map(report =>
+                    [`${report.studentId}:${report.classId}`, report]
+                ));
                 draw(payload.results);
             } catch (error) {
                 if (current !== requestSequence) return;
@@ -1052,16 +1109,287 @@
             });
             [termSelect, classSelect, subjectSelect].forEach(select =>
                 select.addEventListener("change", refresh));
-            draw(payload.results);
+            refresh(payload);
         }).catch(error => {
             output.innerHTML = `<section class="panel"><p class="form-error" role="alert">${esc(error.message || "Performance data could not be loaded.")}</p></section>`;
         });
     }
 
     function renderCompletion() {
-        // TODO: Reports Pending - implement after teacher report submission.
+        if (printPreviewReports) {
+            renderAdminPrintPreview();
+            return;
+        }
+        const reports = reportData?.reports || [];
+        const selected = reports.find(report =>
+            `${report.studentId}:${report.classId}` === reportSelectedKey
+        );
+        const terms = reportData?.terms || [];
+        const years = [...new Map(terms.map(term =>
+            [term.academicYearId, term.academicYear]
+        )).entries()];
+        const termOptions = terms
+            .filter(term => !reportFilters.academicYearId ||
+                term.academicYearId === reportFilters.academicYearId)
+            .map(term => `
+            <option value="${esc(term.termId)}" ${reportFilters.termId === term.termId ? "selected" : ""}>
+                ${esc(term.termName)}${term.isOpen ? "" : " · Closed"}
+            </option>`).join("");
+        const yearOptions = years.map(([id, label]) => `
+            <option value="${esc(id)}" ${reportFilters.academicYearId === id ? "selected" : ""}>
+                ${esc(label)}
+            </option>`).join("");
+        const classOptions = (reportData?.classes || []).map(group => `
+            <option value="${esc(group.id)}" ${reportFilters.classId === group.id ? "selected" : ""}>
+                ${esc(`${group.name}${group.stream ? ` · ${group.stream}` : ""}`)}
+            </option>`).join("");
+        const subjectOptions = (reportData?.subjects || []).map(subject => `
+            <option value="${esc(subject.id)}" ${reportFilters.subjectId === subject.id ? "selected" : ""}>
+                ${esc(subject.name)}
+            </option>`).join("");
+        const reportRows = reports.map(report => `
+            <tr>
+                <td><input type="checkbox" aria-label="Select ${esc(report.studentName)} for printing"
+                    data-report-select="${esc(`${report.studentId}:${report.classId}`)}"
+                    ${reportLoading ? "disabled" : ""}
+                    ${reportSelectedKeys.has(`${report.studentId}:${report.classId}`) ? "checked" : ""}></td>
+                <td><button class="report-student-link" type="button"
+                    data-report-key="${esc(`${report.studentId}:${report.classId}`)}">${esc(report.studentName)}</button>
+                    <span class="secondary-cell">${esc(report.admissionNumber)}</span></td>
+                <td>${esc(report.className)}${report.stream ? ` · ${esc(report.stream)}` : ""}</td>
+                <td>${report.markedSubjectCount} / ${report.expectedSubjectCount}</td>
+                <td>${report.averageMark === null ? "—" : `${report.averageMark.toFixed(2)}%`}</td>
+                <td>${esc(report.overallGrade || "—")}</td>
+                <td>${esc(report.overallPosition ?? "—")}</td>
+                <td>${statusPill(report.isComplete ? "Complete" : "Incomplete",
+            report.isComplete ? "complete" : "in-progress")}</td>
+                <td><button class="button button-outline button-small" type="button"
+                    data-report-print-key="${esc(`${report.studentId}:${report.classId}`)}"
+                    ${reportLoading ? "disabled" : ""}>Print</button></td>
+            </tr>`).join("");
+        const reportCard = selected ? `
+            <section class="admin-report-preview">
+                <div class="admin-report-actions no-print">
+                    <span class="status-pill ${selected.isComplete ? "complete" : "in-progress"}">
+                        ${selected.isComplete ? "Complete report" : "INCOMPLETE report"}
+                    </span>
+                    <button class="button button-outline" type="button"
+                        data-report-print-key="${esc(`${selected.studentId}:${selected.classId}`)}"
+                        ${reportLoading ? "disabled" : ""}>
+                        Print
+                    </button>
+                </div>
+                ${renderAdminReportCard(selected)}
+            </section>` : `<section class="panel report-empty">Select a student to open their report card.</section>`;
         content.innerHTML = `${heading("completion")}
-            <section class="panel"><h2>Reports pending · Coming soon</h2><p>Report completion will be available after teacher report submission is implemented.</p></section>`;
+            <section class="panel report-filters">
+                <label>Academic Year<select class="filter-select" data-report-filter="academicYearId">
+                    <option value="">Select year</option>${yearOptions}</select></label>
+                <label>Term<select class="filter-select" data-report-filter="termId">
+                    <option value="">Select term</option>${termOptions}</select></label>
+                <label>Class / Form<select class="filter-select" data-report-filter="classId">
+                    <option value="">All Classes</option>${classOptions}</select></label>
+                <label>Subject<select class="filter-select" data-report-filter="subjectId">
+                    <option value="">All Subjects</option>${subjectOptions}</select></label>
+                <label>Student search<input class="search-input" type="search" data-report-search
+                    value="${esc(reportFilters.search)}" placeholder="Student name or admission no."></label>
+            </section>
+            ${reportError ? `<section class="panel"><p class="form-error" role="alert">${esc(reportError.message || "Reports could not be loaded.")}</p><button class="button button-outline" type="button" data-reports-retry>Retry</button></section>` : ""}
+            ${reportLoading && reportData ? `<p class="section-note">Refreshing reports…</p>` : ""}
+            ${!reportData ? `<section class="panel"><p>${reportLoading ? "Loading reports…" : "No report data available."}</p></section>` : ""}
+            <section class="panel report-print-actions">
+                <p data-print-selection-count>${reports.filter(report =>
+                    reportSelectedKeys.has(`${report.studentId}:${report.classId}`)
+                ).length} reports selected for printing</p>
+                <div>
+                    <button class="button button-outline" type="button" data-print-all
+                        ${!reportFilters.classId || !reports.length || reportLoading ? "disabled" : ""}>
+                        Print All in Class
+                    </button>
+                    <button class="button button-primary" type="button" data-print-selected
+                        ${!reports.some(report => reportSelectedKeys.has(`${report.studentId}:${report.classId}`)) || reportLoading ? "disabled" : ""}>
+                        Print Selected
+                    </button>
+                </div>
+            </section>
+            <section class="panel report-list-panel">
+                <div class="panel-heading"><div><h2>Student reports</h2><p>${reports.length} reports in the current filters. Incomplete reports remain visible.</p></div></div>
+                ${reports.length ? `<div class="table-scroll"><table class="admin-reports-list">
+                    <thead><tr><th><span class="visually-hidden">Select</span></th><th>Student</th><th>Class / Stream</th><th>Subjects Filled</th><th>Average</th><th>Overall Grade</th><th>Overall Position</th><th>Status</th><th>Print</th></tr></thead>
+                    <tbody>${reportRows}</tbody>
+                </table></div>` : `<div class="empty-state"><strong>No student reports</strong>No students match this term and filter selection.</div>`}
+            </section>
+            ${reportCard}`;
+        if (!reportData && !reportLoading && !reportError) loadAdminReports();
+    }
+
+    async function loadAdminReports(filters = reportFilters) {
+        const current = ++reportRequest;
+        reportLoading = true;
+        reportError = null;
+        if (activeView === "completion") renderCompletion();
+        try {
+            const payload = await window.EaglesAuth.adminReports({
+                termId: filters.termId,
+                classId: filters.classId,
+                subjectId: filters.subjectId,
+                search: filters.search
+            });
+            if (current !== reportRequest) return;
+            reportData = payload;
+            if (!reportFilters.termId && payload.period) {
+                reportFilters.termId = payload.period.termId;
+            }
+            if (!reportFilters.academicYearId && payload.period) {
+                reportFilters.academicYearId = payload.period.academicYearId;
+            }
+            if (!payload.reports.some(report =>
+                `${report.studentId}:${report.classId}` === reportSelectedKey
+            )) reportSelectedKey = "";
+        } catch (error) {
+            if (current !== reportRequest) return;
+            reportError = error;
+        } finally {
+            if (current === reportRequest) {
+                reportLoading = false;
+                if (activeView === "completion") renderCompletion();
+            }
+        }
+    }
+
+    function renderAdminReportCard(report, { showGradeSummary = false } = {}) {
+        const issuedDate = new Date().toLocaleDateString(undefined, {
+            day: "numeric", month: "short", year: "numeric"
+        });
+        const isMarked = subject =>
+            subject.mark !== null && subject.mark !== undefined && subject.mark !== "";
+        const markedSubjects = report.subjects.filter(isMarked);
+        const missingSubjects = report.subjects.filter(subject => !isMarked(subject));
+        const incomplete = !report.isComplete;
+        const gradeCounts = { A: 0, B: 0, C: 0, D: 0, F: 0 };
+        markedSubjects.forEach(subject => {
+            const grade = subject.grade || gradeFor(Number(subject.mark));
+            if (Object.prototype.hasOwnProperty.call(gradeCounts, grade)) {
+                gradeCounts[grade] += 1;
+            }
+        });
+        const gradeSummary = showGradeSummary ? `
+            <p class="admin-report-grade-summary">
+                Grade Count: A: ${gradeCounts.A} | B: ${gradeCounts.B} | C: ${gradeCounts.C} |
+                D: ${gradeCounts.D} | F: ${gradeCounts.F} |
+                Filled: ${markedSubjects.length} of ${report.expectedSubjectCount} subjects
+            </p>` : "";
+        const subjectRows = report.subjects.map(subject => {
+            const missing = !isMarked(subject);
+            return `<tr>
+                <td>${esc(subject.subjectName)}</td>
+                <td>${missing ? "-" : esc(subject.position ?? "-")}</td>
+                <td>${missing ? "-" : `${esc(subject.mark)}%`}</td>
+                <td>${missing ? "-" : esc(subject.grade || "-")}</td>
+                <td>${missing ? "-" : esc(subject.remark || "-")}</td>
+            </tr>`;
+        }).join("");
+        const missingNames = missingSubjects.map(subject => esc(subject.subjectName)).join(", ");
+        return `<article class="admin-report-card${incomplete ? " is-incomplete" : ""}">
+            ${incomplete ? `<div class="admin-report-watermark" aria-hidden="true">INCOMPLETE - DRAFT</div>
+                <p class="admin-report-incomplete-banner">INCOMPLETE REPORT - ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects filled - Missing: ${missingNames || "-"}</p>` : ""}
+            <header class="admin-report-heading">
+                <img src="asserts/images/images.jpg" alt="" class="admin-report-logo">
+                <div><h2>Eagles Rising High School</h2><p>Soaring Towards Excellence</p></div>
+            </header>
+            <h3 class="admin-report-title">STUDENT PROGRESS REPORT · ${esc(report.termName)}</h3>
+            ${gradeSummary}
+            <h3 class="admin-report-info-title">STUDENT INFORMATION</h3>
+            <div class="admin-report-details report-info-grid">
+                <div class="admin-report-info-column">
+                    <div><strong>Student name</strong><span>${esc(report.studentName)}</span></div>
+                    <div><strong>Admission no.</strong><span>${esc(report.admissionNumber)}</span></div>
+                </div>
+                <div class="admin-report-info-column">
+                    <div><strong>Class / stream</strong><span>${esc(report.className)}${report.stream ? ` · ${esc(report.stream)}` : ""}</span></div>
+                    <div><strong>Academic year</strong><span>${esc(report.academicYear)}</span></div>
+                </div>
+                <div class="admin-report-info-column">
+                    <div><strong>Class position</strong><span>${esc(report.overallPosition ?? "-")}</span></div>
+                    <div><strong>Date issued</strong><span>${esc(issuedDate)}</span></div>
+                </div>
+            </div>
+            <h3 class="admin-report-section-title">Academic performance</h3>
+            <table class="admin-report-table admin-report-subjects">
+                <thead><tr><th>Learning Area</th><th>Position in Class</th><th>Mark</th><th>Grade</th><th>Teacher's Remark</th></tr></thead>
+                <tbody>${subjectRows}</tbody>
+            </table>
+            <div class="admin-report-summary report-summary-row">
+                <div><strong>Average Mark</strong><span>${report.averageMark === null ? "-" : `${report.averageMark.toFixed(2)}%`}</span>
+                    ${incomplete ? `<small>Based on ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects - Not Final</small>` : ""}
+                </div>
+                <div><strong>Overall Grade</strong><span>${esc(report.overallGrade || "-")}</span></div>
+                <div><strong>Overall Position</strong><span>${esc(report.overallPosition ?? "-")}</span></div>
+                <div><strong>Status</strong><span>${report.averageMark !== null && report.averageMark >= 50 ? "PASS" : "FAIL"}${incomplete ? "*" : ""}</span></div>
+            </div>
+            ${incomplete ? `<p class="admin-report-provisional-note">* Provisional - Based on ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects</p>` : ""}
+            <div class="admin-report-footer-grid report-footer-row">
+                <div class="admin-report-grading">
+                    <strong>Grading Scale</strong>
+                    <table class="admin-report-table">
+                        <thead><tr><th>Grade</th><th>Mark</th><th>Remark</th></tr></thead>
+                        <tbody>
+                            <tr><td>A</td><td>85-100</td><td>Excellent</td></tr>
+                            <tr><td>B</td><td>75-84</td><td>Very Good</td></tr>
+                            <tr><td>C</td><td>65-74</td><td>Good</td></tr>
+                            <tr><td>D</td><td>50-64</td><td>Average</td></tr>
+                            <tr><td>F</td><td>0-49</td><td>F</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="admin-report-stamp"><strong>OFFICIAL STAMP</strong></div>
+            </div>
+            <footer class="admin-report-signatures">
+                <span>Class Teacher: __________________</span>
+                <span>Headteacher: __________________</span>
+                <span>Date: __________________</span>
+            </footer>
+        </article>`;
+    }
+
+    function renderAdminPrintPreview() {
+        let preview = document.getElementById("adminPrintPreview");
+        if (!preview) {
+            preview = document.createElement("section");
+            preview.id = "adminPrintPreview";
+            preview.className = "admin-print-preview";
+            preview.setAttribute("aria-label", "Print preview");
+            document.body.appendChild(preview);
+        }
+        preview.innerHTML = `
+            <div class="admin-print-preview-controls">
+                <strong>${printPreviewReports.length} reports ready - Click Print / Save as PDF</strong>
+                <div>
+                    <button class="button button-primary" type="button" data-print-confirm>Print</button>
+                    <button class="button button-outline" type="button" data-print-back>Back</button>
+                </div>
+            </div>
+            <div class="admin-print-area">${printPreviewReports.map(report =>
+                renderAdminReportCard(report, { showGradeSummary: printPreviewShowGradeSummary })
+            ).join("")}</div>`;
+        document.body.classList.add("admin-print-preview-open");
+        preview.querySelector("[data-print-confirm]").addEventListener("click", () => {
+            renderAdminPrintPreview();
+            window.print();
+        });
+        preview.querySelector("[data-print-back]").addEventListener("click", () => {
+            printPreviewReports = null;
+            document.body.classList.remove("admin-print-preview-open");
+            preview.remove();
+            printPreviewShowGradeSummary = false;
+        });
+    }
+
+    function openReportPrintPreview(reports, { showGradeSummary = false } = {}) {
+        if (!reports.length) return;
+        printPreviewReports = reports;
+        printPreviewShowGradeSummary = showGradeSummary;
+        renderAdminPrintPreview();
     }
 
     function renderAudit() {
@@ -1109,7 +1437,90 @@
         content.focus({ preventScroll: true });
     });
 
+    content.addEventListener("change", event => {
+        const selectedKey = event.target.dataset.reportSelect;
+        if (selectedKey) {
+            if (event.target.checked) reportSelectedKeys.add(selectedKey);
+            else reportSelectedKeys.delete(selectedKey);
+            const visibleReports = reportData?.reports || [];
+            const selectedCount = visibleReports.filter(report =>
+                reportSelectedKeys.has(`${report.studentId}:${report.classId}`)
+            ).length;
+            content.querySelector("[data-print-selection-count]").textContent =
+                `${selectedCount} reports selected for printing`;
+            content.querySelector("[data-print-selected]").disabled = selectedCount === 0;
+            return;
+        }
+        const filter = event.target.dataset.reportFilter;
+        if (filter) {
+            reportFilters[filter] = event.target.value;
+            if (filter === "academicYearId") {
+                const yearTerms = (reportData?.terms || []).filter(term =>
+                    term.academicYearId === reportFilters.academicYearId
+                );
+                reportFilters.termId = yearTerms[0]?.termId || "";
+                reportFilters.classId = "";
+                reportFilters.subjectId = "";
+            } else if (filter === "termId") {
+                const selectedTerm = (reportData?.terms || []).find(term =>
+                    term.termId === reportFilters.termId
+                );
+                if (selectedTerm) reportFilters.academicYearId = selectedTerm.academicYearId;
+                reportFilters.classId = "";
+                reportFilters.subjectId = "";
+            } else if (filter === "classId") {
+                reportFilters.subjectId = "";
+            }
+            reportSelectedKeys.clear();
+            loadAdminReports();
+        } else if (event.target.matches("[data-report-search]")) {
+            reportFilters.search = event.target.value.trim();
+            reportSelectedKeys.clear();
+            loadAdminReports();
+        }
+    });
+
     content.addEventListener("click", event => {
+        const performanceReportButton = event.target.closest("[data-performance-report]");
+        if (performanceReportButton) {
+            const report = performanceReportLookup.get(performanceReportButton.dataset.performanceReport);
+            if (!report) {
+                showToast("A full report is unavailable for this learner in the selected period.");
+                return;
+            }
+            openReportPrintPreview([report], { showGradeSummary: true });
+            return;
+        }
+        if (event.target.closest("[data-print-all]")) {
+            openReportPrintPreview(reportData?.reports || []);
+            return;
+        }
+        if (event.target.closest("[data-print-selected]")) {
+            openReportPrintPreview((reportData?.reports || []).filter(report =>
+                reportSelectedKeys.has(`${report.studentId}:${report.classId}`)
+            ));
+            return;
+        }
+        const printOne = event.target.closest("[data-report-print-key]");
+        if (printOne) {
+            const report = (reportData?.reports || []).find(item =>
+                `${item.studentId}:${item.classId}` === printOne.dataset.reportPrintKey
+            );
+            if (report) openReportPrintPreview([report]);
+            return;
+        }
+        const reportSelection = event.target.closest("[data-report-key]");
+        if (reportSelection) {
+            reportSelectedKey = reportSelection.dataset.reportKey;
+            renderCompletion();
+            return;
+        }
+        if (event.target.closest("[data-reports-retry]")) {
+            reportData = null;
+            reportError = null;
+            loadAdminReports();
+            return;
+        }
         const addStudent = event.target.closest("[data-student-add]");
         if (addStudent) {
             openForm("student");
@@ -1203,7 +1614,7 @@
             window.EaglesAuth.resendTeacherInvite(resendInvite.dataset.resendTeacherInvite)
                 .then(result => {
                     if (result.emailSent === false) {
-                        showToast(`OTP email could not be sent: ${result.emailError || "Unknown Supabase Auth error."}`);
+                        showToast(`Sign-in link could not be sent: ${result.emailError || "Unknown Supabase Auth error."}`);
                     } else {
                         showToast(result.message || "Invite email sent.");
                     }
@@ -1255,5 +1666,7 @@
         event.currentTarget.setAttribute("aria-expanded", String(open));
     });
 
+    const requestedView = window.location.hash.slice(1);
+    if (Object.prototype.hasOwnProperty.call(views, requestedView)) activeView = requestedView;
     render();
 })();

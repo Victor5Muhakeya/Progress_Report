@@ -389,6 +389,10 @@ test("authenticated dashboard statistics are returned from the school database",
     const pool = {
         async query(sql) {
             const normalized = sql.replace(/\s+/g, " ").trim();
+            if (["BEGIN", "COMMIT", "ROLLBACK"].includes(normalized) ||
+                normalized.startsWith("SELECT set_config")) {
+                return { rows: [] };
+            }
             if (normalized.startsWith("SELECT s.id")) {
                 return {
                     rows: [{
@@ -419,12 +423,16 @@ test("authenticated dashboard statistics are returned from the school database",
                         active_subjects: 5,
                         academic_year: "2026 / 2027",
                         reporting_term: "Term 3",
+                        total_mark_rows: 31,
                         reports_complete: 6,
                         reports_pending: 2
                     }]
                 };
             }
             throw new Error(`Unexpected query: ${normalized}`);
+        },
+        async connect() {
+            return { query: this.query.bind(this), release() {} };
         }
     };
     const app = createApp({
@@ -451,10 +459,12 @@ test("authenticated dashboard statistics are returned from the school database",
                 activeSubjects: 5,
                 academicYear: "2026 / 2027",
                 reportingTerm: "Term 3",
+                totalMarkRows: 31,
                 reportsComplete: 6,
                 reportsPending: 2
             }
         });
+        assert.match(statsQuery, /expected_subjects AS/);
         assert.match(statsQuery, /LEFT JOIN student_subject_marks AS marks/);
         assert.match(statsQuery, /marks\.status = 'submitted'/);
         assert.match(statsQuery, /\(SELECT count\(\*\)::integer FROM students WHERE status = 'active'\) AS total_students/);
