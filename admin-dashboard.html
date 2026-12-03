@@ -57,6 +57,20 @@
             <div class="dialog-actions"><button class="button button-outline" value="cancel">Cancel</button><button class="button button-primary" id="saveRecordButton" value="save">Save record</button></div>
         </form>
     </dialog>
+    <dialog class="dialog delete-dialog" id="deleteDialog" aria-labelledby="deleteDialogTitle">
+        <div class="delete-dialog-content">
+            <div class="dialog-heading">
+                <div><p class="eyebrow">Manage records</p><h2 id="deleteDialogTitle"></h2></div>
+                <button class="icon-button" type="button" data-delete-cancel aria-label="Close dialog">×</button>
+            </div>
+            <p id="deleteDialogMessage"></p>
+            <ul id="deleteDialogCounts" class="delete-dependency-counts"></ul>
+            <div class="dialog-actions">
+                <button class="button button-outline" type="button" data-delete-cancel>Cancel</button>
+                <button class="button button-danger" id="confirmDeleteAction" type="button"></button>
+            </div>
+        </div>
+    </dialog>
     <script src="js/auth-client.js" defer></script>
     <script src="js/performance-client.js" defer></script>
     <script src="js/admin-dashboard.js" defer></script>

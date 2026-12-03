@@ -35,9 +35,13 @@ export function createApp({
             callback(null, appConfig.frontendOrigins.includes(origin));
         },
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allowedHeaders: ["Authorization", "Content-Type", "X-CSRF-Token"],
+        allowedHeaders: ["Authorization", "Cache-Control", "Content-Type", "X-CSRF-Token"],
         credentials: true
     }));
+    application.use("/api", (request, response, next) => {
+        response.set("Cache-Control", "no-store");
+        next();
+    });
     application.use("/api/teacher/results", express.json({ limit: "2mb" }));
     application.use(express.json({ limit: "16kb" }));
     application.use("/api/health", createHealthRouter(poolProvider));

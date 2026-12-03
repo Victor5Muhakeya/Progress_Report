@@ -309,6 +309,17 @@ test("origin rejection and unauthenticated protected endpoint checks fail closed
     });
 
     await withServer(app, async baseUrl => {
+        const preflight = await fetch(`${baseUrl}/api/auth/me`, {
+            method: "OPTIONS",
+            headers: {
+                Origin: "http://127.0.0.1:5501",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "cache-control"
+            }
+        });
+        assert.equal(preflight.status, 204);
+        assert.match(preflight.headers.get("access-control-allow-headers"), /cache-control/i);
+
         const wrongOrigin = await fetch(`${baseUrl}/api/auth/login`, {
             method: "POST",
             headers: {
@@ -321,6 +332,7 @@ test("origin rejection and unauthenticated protected endpoint checks fail closed
 
         const unauthenticated = await fetch(`${baseUrl}/api/auth/me`);
         assert.equal(unauthenticated.status, 401);
+        assert.equal(unauthenticated.headers.get("cache-control"), "no-store");
     });
 });
 

@@ -512,7 +512,9 @@ export function createAdminRouter({
     );
 
     router.get("/teachers", authenticate, async (request, response) => {
-        const { rows } = await poolProvider().query(`
+        const { rows } = await withRequestContext(poolProvider(), {
+            role: "admin"
+        }, client => client.query(`
             WITH active_period AS (
                 SELECT years.id AS academic_year_id, terms.id AS term_id
                 FROM academic_years AS years
@@ -525,7 +527,25 @@ export function createAdminRouter({
                    profiles.first_name || ' ' || coalesce(profiles.last_name, '') AS "fullName",
                    profiles.email, profiles.phone, profiles.staff_id AS "staffId",
                    profiles.status, profiles.created_at AS "createdAt",
-                   coalesce(assigned.subjects, '[]'::json) AS subjects
+                   coalesce(assigned.subjects, '[]'::json) AS subjects,
+                   (SELECT count(*)::integer
+                    FROM (
+                        SELECT marks.student_id, marks.subject_id,
+                               marks.term_id, marks.academic_year_id
+                        FROM student_subject_marks AS marks
+                        JOIN teacher_subject_assignments AS assignments
+                          ON assignments.id = marks.teacher_subject_assignment_id
+                        WHERE assignments.teacher_id = profiles.id
+                        UNION
+                        SELECT results.student_id, results.subject_id,
+                               results.term_id, results.academic_year_id
+                        FROM teacher_subject_results AS results
+                        WHERE results.teacher_profile_id = profiles.id
+                    ) AS saved) AS "savedMarksCount",
+                   (SELECT count(DISTINCT class_id)::integer
+                    FROM teacher_subject_assignments AS assignments
+                    WHERE assignments.teacher_id = profiles.id
+                      AND assignments.class_id IS NOT NULL) AS "assignedClassesCount"
             FROM teacher_profiles AS profiles
             LEFT JOIN LATERAL (
                 SELECT json_agg(
@@ -544,7 +564,7 @@ export function createAdminRouter({
                 ) AS assigned
             ) AS assigned ON true
             ORDER BY profiles.created_at DESC, profiles.last_name, profiles.first_name
-        `);
+        `));
         return response.json({ teachers: rows });
     });
 
@@ -753,6 +773,98 @@ export function createAdminRouter({
         }
     );
 
+    router.delete("/teachers/:id", authenticate, requireCsrf,
+        validateRequest({ params: teacherIdParamsSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const result = await withRequestContext(poolProvider(), {
+                role: "admin"
+            }, async client => {
+                const { rows: teacherRows } = await client.query(`
+                    SELECT id, user_id
+                    FROM teacher_profiles
+                    WHERE id = $1
+                    FOR UPDATE
+                `, [id]);
+                if (!teacherRows[0]) return { status: 404, error: "Teacher not found." };
+                const { rows: dependencyRows } = await client.query(`
+                    SELECT count(*)::integer AS "savedMarksCount"
+                    FROM (
+                        SELECT marks.student_id, marks.subject_id,
+                               marks.term_id, marks.academic_year_id
+                        FROM student_subject_marks AS marks
+                        JOIN teacher_subject_assignments AS assignments
+                          ON assignments.id = marks.teacher_subject_assignment_id
+                        WHERE assignments.teacher_id = $1
+                        UNION
+                        SELECT results.student_id, results.subject_id,
+                               results.term_id, results.academic_year_id
+                        FROM teacher_subject_results AS results
+                        WHERE results.teacher_profile_id = $1
+                    ) AS saved
+                `, [id]);
+                const savedMarksCount = dependencyRows[0].savedMarksCount;
+                if (savedMarksCount > 0) {
+                    return {
+                        status: 400,
+                        error: "This teacher has saved marks or remarks. Deactivate instead.",
+                        savedMarksCount
+                    };
+                }
+                await client.query(
+                    "DELETE FROM teacher_subject_assignments WHERE teacher_id = $1",
+                    [id]
+                );
+                await client.query("DELETE FROM teacher_profiles WHERE id = $1", [id]);
+                await client.query(
+                    "DELETE FROM users WHERE id = $1 AND role = 'teacher'",
+                    [teacherRows[0].user_id]
+                );
+                return { deleted: true };
+            });
+            if (result.status) {
+                return response.status(result.status).json({
+                    error: result.error,
+                    ...(result.savedMarksCount === undefined
+                        ? {}
+                        : { savedMarksCount: result.savedMarksCount })
+                });
+            }
+            return response.json({ deleted: true });
+        }
+    );
+
+    router.patch("/teachers/:id/active", authenticate, requireCsrf,
+        validateRequest({ params: teacherIdParamsSchema, body: activeSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const { isActive } = request.validated.body;
+            const result = await withTransaction(poolProvider(), async client => {
+                const { rows } = await client.query(`
+                    UPDATE teacher_profiles
+                    SET status = $2, updated_at = now()
+                    WHERE id = $1
+                    RETURNING id, user_id, status
+                `, [id, isActive ? "active" : "inactive"]);
+                if (!rows[0]) return undefined;
+                await client.query(
+                    "UPDATE users SET is_active = $2, updated_at = now() WHERE id = $1",
+                    [rows[0].user_id, isActive]
+                );
+                if (!isActive) {
+                    await client.query(`
+                        UPDATE teacher_auth_sessions
+                        SET revoked_at = now()
+                        WHERE teacher_profile_id = $1 AND revoked_at IS NULL
+                    `, [id]);
+                }
+                return { id: rows[0].id, status: rows[0].status };
+            }, "Teacher status update failed and could not be rolled back.");
+            if (!result) return response.status(404).json({ error: "Teacher not found." });
+            return response.json({ teacher: result });
+        }
+    );
+
     router.post("/teachers/:id/resend-invite", authenticate, requireCsrf,
         validateRequest({ params: teacherIdParamsSchema }),
         async (request, response) => {
@@ -773,7 +885,9 @@ export function createAdminRouter({
     );
 
     router.get("/students", authenticate, async (request, response) => {
-        const { rows } = await poolProvider().query(`
+        const { rows } = await withRequestContext(poolProvider(), {
+            role: "admin"
+        }, client => client.query(`
             WITH active_year AS (
                 SELECT id
                 FROM academic_years
@@ -788,6 +902,19 @@ export function createAdminRouter({
                    students.guardian_name AS "guardianName",
                    students.guardian_phone AS "guardianPhone",
                    students.status,
+                   (SELECT count(*)::integer
+                    FROM (
+                        SELECT marks.subject_id, marks.term_id, marks.academic_year_id
+                        FROM student_subject_marks AS marks
+                        WHERE marks.student_id = students.id
+                        UNION
+                        SELECT results.subject_id, results.term_id, results.academic_year_id
+                        FROM teacher_subject_results AS results
+                        WHERE results.student_id = students.id
+                    ) AS saved) AS "savedMarksCount",
+                   (SELECT count(*)::integer
+                    FROM student_term_report_summaries AS reports
+                    WHERE reports.student_id = students.id) AS "reportsCount",
                    classes.id AS "classId",
                    classes.name AS "className",
                    classes.form_number AS "formNumber",
@@ -800,7 +927,7 @@ export function createAdminRouter({
                AND assignments.status = 'active'
             LEFT JOIN classes ON classes.id = assignments.class_id
             ORDER BY students.created_at DESC, students.full_name, students.id
-        `);
+        `));
         return response.json({ students: rows });
     });
 
@@ -1239,6 +1366,78 @@ export function createAdminRouter({
                 }
                 throw error;
             }
+        }
+    );
+
+    router.delete("/students/:id", authenticate, requireCsrf,
+        validateRequest({ params: studentIdParamsSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const result = await withRequestContext(poolProvider(), {
+                role: "admin"
+            }, async client => {
+                const { rows: studentRows } = await client.query(
+                    "SELECT id FROM students WHERE id = $1 FOR UPDATE",
+                    [id]
+                );
+                if (!studentRows[0]) return { status: 404, error: "Student not found." };
+                const { rows: dependencyRows } = await client.query(`
+                    SELECT
+                        (SELECT count(*)::integer
+                         FROM (
+                             SELECT marks.subject_id, marks.term_id, marks.academic_year_id
+                             FROM student_subject_marks AS marks
+                             WHERE marks.student_id = $1
+                             UNION
+                             SELECT results.subject_id, results.term_id, results.academic_year_id
+                             FROM teacher_subject_results AS results
+                             WHERE results.student_id = $1
+                         ) AS saved) AS "savedMarksCount",
+                        (SELECT count(*)::integer
+                         FROM student_term_report_summaries AS reports
+                         WHERE reports.student_id = $1) AS "reportsCount"
+                `, [id]);
+                const dependencies = dependencyRows[0];
+                if (dependencies.savedMarksCount > 0 || dependencies.reportsCount > 0) {
+                    return {
+                        status: 400,
+                        error: "This student has saved results or reports. Archive instead.",
+                        ...dependencies
+                    };
+                }
+                await client.query(
+                    "DELETE FROM student_class_assignments WHERE student_id = $1",
+                    [id]
+                );
+                await client.query("DELETE FROM students WHERE id = $1", [id]);
+                return { deleted: true };
+            });
+            if (result.status) {
+                return response.status(result.status).json({
+                    error: result.error,
+                    ...(result.savedMarksCount === undefined
+                        ? {}
+                        : {
+                            savedMarksCount: result.savedMarksCount,
+                            reportsCount: result.reportsCount
+                        })
+                });
+            }
+            return response.json({ deleted: true });
+        }
+    );
+
+    router.post("/students/:id/archive", authenticate, requireCsrf,
+        validateRequest({ params: studentIdParamsSchema }),
+        async (request, response) => {
+            const { rows } = await poolProvider().query(`
+                UPDATE students
+                SET status = 'archived', updated_at = now()
+                WHERE id = $1
+                RETURNING id, status
+            `, [request.validated.params.id]);
+            if (!rows[0]) return response.status(404).json({ error: "Student not found." });
+            return response.json({ student: rows[0] });
         }
     );
 
