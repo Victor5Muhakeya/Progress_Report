@@ -559,6 +559,22 @@ test("admin students require and move between exactly one class", async () => {
                     const query = sql.replace(/\s+/g, " ").trim();
                     transactionQueries.push({ query, parameters });
                     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(query)) return { rows: [] };
+                    if (query.startsWith("WITH active_year AS") && query.includes("FROM students")) {
+                        return { rows: students.map(student => {
+                            const assignment = assignments.find(item =>
+                                item.studentId === student.id && item.yearId === yearId && item.status === "active");
+                            const group = classes.find(item => item.id === assignment?.classId);
+                            return {
+                                ...student,
+                                classId: group?.id || null,
+                                className: group?.name || null,
+                                formNumber: group?.formNumber || null,
+                                stream: group?.stream || null,
+                                savedMarksCount: 0,
+                                reportsCount: 0
+                            };
+                        }) };
+                    }
                     if (query.includes("INSERT INTO students")) {
                         const student = {
                             id: studentId,
@@ -698,6 +714,146 @@ test("admin students require and move between exactly one class", async () => {
 
     assert.ok(transactionQueries.some(item =>
         item.query.includes("INSERT INTO students") && item.query.includes("'active'")));
+});
+
+test("admin user deletion preserves saved student and teacher results", async () => {
+    const rawAdminToken = "safe-delete-admin-session";
+    const csrfToken = "safe-delete-csrf-token";
+    const studentWithoutResults = "11111111-1111-4111-8111-111111111111";
+    const studentWithResults = "22222222-2222-4222-8222-222222222222";
+    const teacherWithResults = "33333333-3333-4333-8333-333333333333";
+    const students = new Map([
+        [studentWithoutResults, { marks: 0, reports: 0, status: "active" }],
+        [studentWithResults, { marks: 2, reports: 1, status: "active" }]
+    ]);
+    const teachers = new Map([
+        [teacherWithResults, { userId: "44444444-4444-4444-8444-444444444444", marks: 3, status: "active" }]
+    ]);
+    const queries = [];
+    const pool = {
+        async query(sql, parameters = []) {
+            const query = sql.replace(/\s+/g, " ").trim();
+            if (query.includes("FROM auth_sessions AS s")) {
+                return { rows: [{
+                    id: "safe-delete-session",
+                    created_at: new Date(Date.now() - 1000),
+                    expires_at: new Date(Date.now() + 60_000),
+                    last_used_at: new Date(Date.now() - 1000),
+                    revoked_at: null,
+                    csrf_token_hash: hashOpaqueToken(csrfToken),
+                    user_id: "admin-user-id",
+                    email: "admin@example.test",
+                    display_name: "Test Admin",
+                    role: "admin",
+                    is_active: true
+                }] };
+            }
+            if (query.includes("UPDATE auth_sessions") && query.includes("last_used_at")) {
+                return { rows: [{ id: "safe-delete-session" }] };
+            }
+            if (query.startsWith("UPDATE students SET status = 'archived'")) {
+                const student = students.get(parameters[0]);
+                if (!student) return { rows: [] };
+                student.status = "archived";
+                return { rows: [{ id: parameters[0], status: student.status }] };
+            }
+            throw new Error(`Unexpected safe-delete pool query: ${query}`);
+        },
+        async connect() {
+            return {
+                async query(sql, parameters = []) {
+                    const query = sql.replace(/\s+/g, " ").trim();
+                    queries.push(query);
+                    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(query) ||
+                        query.startsWith("SELECT set_config")) return { rows: [] };
+                    if (query.startsWith("SELECT id FROM students WHERE")) {
+                        return { rows: students.has(parameters[0]) ? [{ id: parameters[0] }] : [] };
+                    }
+                    if (query.startsWith("SELECT id, user_id FROM teacher_profiles")) {
+                        const teacher = teachers.get(parameters[0]);
+                        return { rows: teacher ? [{ id: parameters[0], user_id: teacher.userId }] : [] };
+                    }
+                    if (query.includes("FROM student_subject_marks") &&
+                        query.includes("teacher_subject_results")) {
+                        if (query.includes("teacher_profile_id")) {
+                            return { rows: [{ savedMarksCount: teachers.get(parameters[0])?.marks || 0 }] };
+                        }
+                        const student = students.get(parameters[0]);
+                        return { rows: [{
+                            savedMarksCount: student?.marks || 0,
+                            reportsCount: student?.reports || 0
+                        }] };
+                    }
+                    if (query.startsWith("DELETE FROM student_class_assignments")) return { rows: [] };
+                    if (query.startsWith("DELETE FROM students")) {
+                        students.delete(parameters[0]);
+                        return { rows: [] };
+                    }
+                    if (query.startsWith("DELETE FROM teacher_subject_assignments")) return { rows: [] };
+                    if (query.startsWith("DELETE FROM teacher_profiles")) {
+                        teachers.delete(parameters[0]);
+                        return { rows: [] };
+                    }
+                    if (query.startsWith("DELETE FROM users")) return { rows: [] };
+                    if (query.startsWith("UPDATE teacher_profiles")) {
+                        const teacher = teachers.get(parameters[0]);
+                        if (!teacher) return { rows: [] };
+                        teacher.status = parameters[1];
+                        return { rows: [{ id: parameters[0], user_id: teacher.userId, status: teacher.status }] };
+                    }
+                    if (query.startsWith("UPDATE users")) return { rows: [] };
+                    if (query.startsWith("UPDATE teacher_auth_sessions")) return { rows: [] };
+                    throw new Error(`Unexpected safe-delete transaction query: ${query}`);
+                },
+                release() {}
+            };
+        }
+    };
+    const app = createApp({
+        appConfig: {
+            nodeEnv: "development",
+            frontendOrigins: ["http://localhost:5501"]
+        },
+        poolProvider: () => pool
+    });
+
+    await withServer(app, async baseUrl => {
+        const headers = {
+            Origin: "http://localhost:5501",
+            Cookie: `eagles_session=${rawAdminToken}`,
+            "X-CSRF-Token": csrfToken,
+            "Content-Type": "application/json"
+        };
+        const deletedStudent = await fetch(`${baseUrl}/api/admin/students/${studentWithoutResults}`, {
+            method: "DELETE", headers
+        });
+        assert.equal(deletedStudent.status, 200);
+        assert.equal(students.has(studentWithoutResults), false);
+
+        const blockedStudentDelete = await fetch(`${baseUrl}/api/admin/students/${studentWithResults}`, {
+            method: "DELETE", headers
+        });
+        assert.equal(blockedStudentDelete.status, 400);
+        assert.match((await blockedStudentDelete.json()).error, /Archive instead/);
+        const archivedStudent = await fetch(`${baseUrl}/api/admin/students/${studentWithResults}/archive`, {
+            method: "POST", headers, body: JSON.stringify({})
+        });
+        assert.equal(archivedStudent.status, 200);
+        assert.equal(students.get(studentWithResults).status, "archived");
+
+        const blockedTeacherDelete = await fetch(`${baseUrl}/api/admin/teachers/${teacherWithResults}`, {
+            method: "DELETE", headers
+        });
+        assert.equal(blockedTeacherDelete.status, 400);
+        assert.match((await blockedTeacherDelete.json()).error, /Deactivate instead/);
+        const deactivatedTeacher = await fetch(`${baseUrl}/api/admin/teachers/${teacherWithResults}/active`, {
+            method: "PATCH", headers, body: JSON.stringify({ isActive: false })
+        });
+        assert.equal(deactivatedTeacher.status, 200);
+        assert.equal(teachers.get(teacherWithResults).status, "inactive");
+    });
+    assert.ok(queries.some(query => query.startsWith("DELETE FROM student_class_assignments")));
+    assert.ok(queries.some(query => query.startsWith("UPDATE teacher_auth_sessions")));
 });
 
 test("admin class endpoints create, rename, and archive without deleting linked records", async () => {
@@ -1294,6 +1450,11 @@ test("teacher result entry links global subject assignments to enrolled classes 
         assert.equal(secondResults.results.find(item =>
             item.studentId === students[1].studentId
         ).remark, "Great work");
+        assert.equal(marks.size, students.length);
+        assert.equal(markWrites.length, students.length * 3);
+        assert.ok(markWrites.every(item =>
+            /ON CONFLICT[\s\S]*DO UPDATE SET/.test(item.query)
+        ));
 
         const rejected = await fetch(`${baseUrl}/api/teacher/results`, {
             method: "PUT",
@@ -1555,6 +1716,16 @@ test("student guardian migration is additive and supports live student forms", a
     assert.doesNotMatch(migration, /\b(?:DROP|TRUNCATE|DELETE)\s+(?:TABLE|FROM)\b/i);
 });
 
+test("student archival migration preserves records and accepts archived status", async () => {
+    const migration = await readFile(
+        new URL("../src/db/migrations/012_student_archival.sql", import.meta.url),
+        "utf8"
+    );
+    assert.match(migration, /ALTER TABLE students/);
+    assert.match(migration, /CHECK \(status IN \('active', 'inactive', 'transferred', 'graduated', 'archived'\)\)/);
+    assert.doesNotMatch(migration, /\b(?:DROP|TRUNCATE|DELETE)\s+(?:TABLE|FROM)\b/i);
+});
+
 test("teacher password migration adds a nullable Argon2id hash without destructive SQL", async () => {
     const migration = await readFile(
         new URL("../src/db/migrations/010_teacher_password_auth.sql", import.meta.url),
@@ -1566,15 +1737,22 @@ test("teacher password migration adds a nullable Argon2id hash without destructi
 });
 
 test("teacher pages keep result entry in My Results and avoid browser report storage", async () => {
-    const [dashboard, report, legacyPage] = await Promise.all([
+    const [dashboard, report, legacyPage, teacherDashboard] = await Promise.all([
         readFile(new URL("../../js/teacher-dashboard.js", import.meta.url), "utf8"),
         readFile(new URL("../../js/report.js", import.meta.url), "utf8"),
-        readFile(new URL("../../reports.html", import.meta.url), "utf8")
+        readFile(new URL("../../reports.html", import.meta.url), "utf8"),
+        readFile(new URL("../../teacher-dashboard.html", import.meta.url), "utf8")
     ]);
     assert.doesNotMatch(dashboard, /DEMO_TEACHER_DATA|2025.?2026/);
     assert.doesNotMatch(report, /localStorage|DEMO|defaults\s*=/i);
     assert.match(legacyPage, /teacher-dashboard\.html#results/);
     assert.doesNotMatch(legacyPage, /js\/report\.js|Enter Results/);
+    assert.match(teacherDashboard, /chart\.umd\.min\.js/);
+    assert.match(dashboard, /status-pill complete/);
+    assert.match(dashboard, /data-result-update/);
+    assert.match(dashboard, /No results yet for/);
+    assert.match(dashboard, /Array\.isArray\(payload\?\.students\)/);
+    assert.match(dashboard, /new window\.Chart/);
 });
 
 test("teacher setup magic link enables password login and shows the teacher name", async () => {

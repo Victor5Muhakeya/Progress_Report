@@ -32,6 +32,7 @@
     const formFields = document.getElementById("formFields");
     const formError = document.getElementById("formError");
     const toast = document.getElementById("toast");
+    const deleteDialog = document.getElementById("deleteDialog");
     const COLORS = ["#43815d", "#7ba66c", "#d5b44f", "#d78a4d", "#b95248"];
     let activeView = "overview";
     let academicYears = [];
@@ -49,6 +50,8 @@
     let studentRecordsLoaded = false;
     let studentRecordsLoading = false;
     let studentRecordsError = null;
+    let teacherStatusFilter = "active";
+    let studentStatusFilter = "active";
     let classRecords = [];
     let classRecordsLoaded = false;
     let classRecordsLoading = false;
@@ -92,6 +95,98 @@
         toast.classList.add("visible");
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => toast.classList.remove("visible"), 2600);
+    }
+
+    function openDeleteConfirmation(type, record) {
+        const isTeacher = type === "teacher";
+        const name = isTeacher
+            ? [record.firstName, record.lastName].filter(Boolean).join(" ")
+            : record.fullName;
+        const savedMarksCount = Number(record.savedMarksCount || 0);
+        const reportsCount = Number(record.reportsCount || 0);
+        const hasDependencies = savedMarksCount > 0 || reportsCount > 0;
+        document.getElementById("deleteDialogTitle").textContent =
+            `Delete ${name}? This cannot be undone.`;
+        document.getElementById("deleteDialogMessage").textContent = hasDependencies
+            ? isTeacher
+                ? "This teacher has entered marks or remarks. Deactivate instead?"
+                : "This student has saved results. Archive instead?"
+            : "No saved results or reports reference this record.";
+        const counts = document.getElementById("deleteDialogCounts");
+        counts.replaceChildren();
+        const entries = isTeacher
+            ? [
+                ["Saved marks and remarks", savedMarksCount],
+                ["Assigned classes", Number(record.assignedClassesCount || 0)]
+            ]
+            : [
+                ["Saved marks and results", savedMarksCount],
+                ["Report summaries", reportsCount]
+            ];
+        entries.forEach(([label, count]) => {
+            const item = document.createElement("li");
+            item.textContent = `${label}: ${count}`;
+            counts.appendChild(item);
+        });
+        const confirmButton = document.getElementById("confirmDeleteAction");
+        confirmButton.dataset.deleteType = type;
+        confirmButton.dataset.deleteId = record.id;
+        confirmButton.dataset.deleteAction = hasDependencies
+            ? isTeacher ? "deactivate" : "archive"
+            : "delete";
+        confirmButton.textContent = hasDependencies
+            ? isTeacher ? "Deactivate instead" : "Archive instead"
+            : "Delete permanently";
+        confirmButton.classList.toggle("button-danger", !hasDependencies);
+        confirmButton.classList.toggle("button-primary", hasDependencies);
+        deleteDialog.showModal();
+    }
+
+    async function performDeleteAction(button) {
+        const { deleteType: type, deleteId: id, deleteAction: action } = button.dataset;
+        button.disabled = true;
+        try {
+            if (type === "teacher") {
+                if (action === "deactivate") await window.EaglesAuth.setTeacherActive(id, false);
+                else await window.EaglesAuth.deleteTeacher(id);
+                teacherRecordsLoaded = false;
+                await loadTeacherRecords();
+                if (teacherRecordsError) {
+                    showToast(`Teacher ${action === "deactivate" ? "deactivated" : "deleted"}, but the list could not be refreshed: ${teacherRecordsError.message}`);
+                } else {
+                    showToast(action === "deactivate" ? "Teacher deactivated" : "Teacher deleted");
+                }
+                if (activeView === "teachers") renderTeachers();
+            } else {
+                if (action === "archive") await window.EaglesAuth.archiveStudent(id);
+                else await window.EaglesAuth.deleteStudent(id);
+                studentRecordsLoaded = false;
+                studentRecordsError = null;
+                await loadStudentRecords();
+                if (activeView === "students") renderStudents();
+                if (deleteDialog.open) deleteDialog.close();
+                try {
+                    await refreshDashboardStats();
+                    showToast(action === "archive" ? "Student archived; saved results were preserved" : "Student deleted");
+                } catch (error) {
+                    showToast(`Student ${action === "archive" ? "archived" : "deleted"}, but dashboard statistics could not be refreshed: ${error.message}`);
+                }
+            }
+            if (deleteDialog.open) deleteDialog.close();
+        } catch (error) {
+            showToast(error.message || "The record could not be removed.");
+            button.disabled = false;
+            if (type === "teacher") {
+                teacherRecordsLoaded = false;
+                loadTeacherRecords();
+            } else {
+                studentRecordsLoaded = false;
+                studentRecordsError = null;
+                renderStudents();
+            }
+        } finally {
+            button.disabled = false;
+        }
     }
 
     function heading(view, action = "") {
@@ -476,15 +571,21 @@
         const subjectHelp = teacherSubjects.length
             ? "Select at least one active subject."
             : "No active subjects. Create a subject first in Subjects.";
-        const rows = realTeachers.map(teacher => {
+        const visibleTeachers = realTeachers.filter(teacher =>
+            teacherStatusFilter === "all" ||
+            (teacherStatusFilter === "active"
+                ? teacher.status === "active"
+                : teacher.status !== "active")
+        );
+        const rows = visibleTeachers.map(teacher => {
             const name = [teacher.firstName, teacher.lastName].filter(Boolean).join(" ");
             const subjects = (teacher.subjects || []).map(subject => subject.name).join(", ");
             return `<tr>
                 <td><span class="primary-cell">${esc(name)}</span></td>
                 <td>${esc(teacher.email)}<span class="secondary-cell">${esc(teacher.phone || "No phone recorded")}</span></td>
-                <td>${esc(subjects || "No active-term subjects")}</td>
+                <td>${esc(subjects || "No active-term subjects")}<span class="secondary-cell">${Number(teacher.savedMarksCount || 0)} saved marks · ${Number(teacher.assignedClassesCount || 0)} classes</span></td>
                 <td><span class="status-pill ${teacher.status === "active" ? "active" : "inactive"}">${esc(teacher.status)}</span></td>
-                <td><button class="text-action" type="button" data-edit-teacher-subjects="${esc(teacher.id)}">Edit teacher</button><button class="text-action" type="button" data-resend-teacher-invite="${esc(teacher.id)}">Resend Invite</button></td>
+                <td><button class="text-action" type="button" data-edit-teacher-subjects="${esc(teacher.id)}">Edit teacher</button><button class="delete-action" type="button" data-delete-teacher="${esc(teacher.id)}" aria-label="Delete ${esc(name)}" title="Delete teacher">🗑</button><button class="text-action" type="button" data-resend-teacher-invite="${esc(teacher.id)}">Resend Invite</button>${teacher.status !== "active" ? `<button class="text-action" type="button" data-activate-teacher="${esc(teacher.id)}">Activate</button>` : ""}</td>
             </tr>`;
         }).join("");
         content.innerHTML = `${heading("teachers")}
@@ -509,10 +610,11 @@
                     <button class="button button-primary" type="submit" ${teacherSubjects.length ? "" : "disabled"}>Create teacher &amp; send invite</button>
                 </form>
             </section>
-            <section class="section-heading"><h2>Teacher records</h2><span class="section-note">${realTeachers.length} teachers</span></section>
+            <section class="section-heading"><h2>Teacher records</h2><span class="section-note">${visibleTeachers.length} teachers</span></section>
+            <div class="toolbar"><select class="filter-select" data-teacher-status-filter aria-label="Filter teachers by status"><option value="active" ${teacherStatusFilter === "active" ? "selected" : ""}>Active</option><option value="archived" ${teacherStatusFilter === "archived" ? "selected" : ""}>Archived</option><option value="all" ${teacherStatusFilter === "all" ? "selected" : ""}>All</option></select></div>
             <div class="table-card"><div class="table-scroll"><table>
                 <thead><tr><th>Teacher</th><th>Email &amp; phone</th><th>Active-term subjects</th><th>Status</th><th></th></tr></thead>
-                <tbody>${rows || `<tr><td class="empty-state" colspan="5">No teacher records yet.</td></tr>`}</tbody>
+                <tbody>${rows || `<tr><td class="empty-state" colspan="5">${visibleTeachers.length ? "No teacher records yet." : "No teachers match this status filter."}</td></tr>`}</tbody>
             </table></div></div>`;
     }
 
@@ -564,7 +666,7 @@
         if (teacherRecordsLoading) return;
         teacherRecordsLoading = true;
         teacherRecordsError = null;
-        Promise.all([window.EaglesAuth.teachers(), window.EaglesAuth.subjects()])
+        return Promise.all([window.EaglesAuth.teachers(), window.EaglesAuth.subjects()])
             .then(([teachers, subjects]) => {
                 realTeachers = teachers;
                 teacherSubjects = subjects;
@@ -669,7 +771,13 @@
             content.innerHTML = `${heading("students")}<section class="panel"><h2>Student records unavailable</h2><p>${esc(studentRecordsError.message)}</p><button class="button button-primary" type="button" data-student-retry>Retry</button></section>`;
             return;
         }
-        const visibleStudents = studentRecords.filter(student =>
+        const statusStudents = studentRecords.filter(student =>
+            studentStatusFilter === "all" ||
+            (studentStatusFilter === "active"
+                ? student.status === "active"
+                : student.status === "archived")
+        );
+        const visibleStudents = statusStudents.filter(student =>
             !studentClassFilter || student.classId === studentClassFilter);
         const classOptions = classRecords.map(group =>
             `<option value="${esc(group.id)}" ${studentClassFilter === group.id ? "selected" : ""}>${esc(group.name)}${group.isActive ? "" : " · Archived"}</option>`
@@ -679,16 +787,16 @@
             <td>${esc(student.className || "Unassigned")}</td>
             <td>${esc(student.guardianName || "—")}<span class="secondary-cell">${esc(student.guardianPhone || "")}</span></td>
             <td><span class="status-pill ${student.status === "active" ? "active" : "inactive"}">${esc(student.status)}</span></td>
-            <td><button class="text-action" type="button" data-student-edit="${esc(student.id)}">Edit</button></td>
+            <td><button class="text-action" type="button" data-student-edit="${esc(student.id)}">Edit</button><button class="delete-action" type="button" data-delete-student="${esc(student.id)}" aria-label="Delete ${esc(student.fullName)}" title="Delete student">🗑</button></td>
         </tr>`).join("");
         content.innerHTML = `${heading("students")}
             <section class="panel">
                 <div class="panel-heading"><div><h2>Student records</h2><p>Assign each student to one class for the active academic year.</p></div><button class="button button-primary" type="button" data-student-add ${studentClasses.length ? "" : "disabled"}>Add student</button></div>
                 ${studentClasses.length ? "" : '<p class="form-help">Create a class first in Classes before adding students.</p>'}
-                <div class="toolbar"><select class="filter-select" id="studentClassFilter" aria-label="Filter students by class"><option value="">All classes</option>${classOptions}</select></div>
+                <div class="toolbar"><div class="toolbar-start"><select class="filter-select" data-student-status-filter aria-label="Filter students by status"><option value="active" ${studentStatusFilter === "active" ? "selected" : ""}>Active</option><option value="archived" ${studentStatusFilter === "archived" ? "selected" : ""}>Archived</option><option value="all" ${studentStatusFilter === "all" ? "selected" : ""}>All</option></select><select class="filter-select" id="studentClassFilter" aria-label="Filter students by class"><option value="">All classes</option>${classOptions}</select></div></div>
                 <div class="table-card"><div class="table-scroll"><table>
                     <thead><tr><th>Student</th><th>Class</th><th>Guardian</th><th>Status</th><th></th></tr></thead>
-                    <tbody>${rows || `<tr><td class="empty-state" colspan="5">${studentClassFilter ? "No students in this class." : "No student records yet."}</td></tr>`}</tbody>
+                    <tbody>${rows || `<tr><td class="empty-state" colspan="5">${visibleStudents.length ? "No student records yet." : "No students match these filters."}</td></tr>`}</tbody>
                 </table></div></div>
             </section>`;
         document.getElementById("studentClassFilter").addEventListener("change", event => {
@@ -969,6 +1077,20 @@
         let metadata;
         let requestSequence = 0;
 
+        const noResultsMessage = () => {
+            const selectedClass = classSelect.value
+                ? classSelect.selectedOptions[0]?.textContent
+                : "";
+            const selectedSubject = subjectSelect.value
+                ? subjectSelect.selectedOptions[0]?.textContent
+                : "";
+            const scope = [selectedClass, selectedSubject].filter(Boolean).join(" - ") ||
+                "the selected filters";
+            const term = termSelect.value
+                ? termSelect.selectedOptions[0]?.textContent
+                : "selected term";
+            return `No results for ${scope}, ${term} yet.`;
+        };
         const selectOptions = (select, allLabel, items, valueFor, labelFor, preferred = "") => {
             const previous = preferred || select.value;
             select.replaceChildren(new Option(allLabel, ""));
@@ -981,9 +1103,10 @@
             selectOptions(termSelect, "All terms", current, term => term.id, term => term.name,
                 metadata.activeTermId);
         };
-        const draw = results => {
+        const draw = resultRows => {
+            const results = Array.isArray(resultRows) ? resultRows : [];
             if (!results.length) {
-                output.innerHTML = `<section class="panel"><p>No data yet. Add classes, students and reports to see analysis.</p></section>`;
+                output.innerHTML = `<section class="panel"><p>${esc(noResultsMessage())}</p></section>`;
                 return;
             }
             const scores = results.map(row => Number(row.mark));
@@ -1070,27 +1193,41 @@
         const refresh = async initialPayload => {
             const current = ++requestSequence;
             output.innerHTML = "<p>Loading saved results…</p>";
+            const termId = reportTermId();
+            const classId = classSelect.value;
+            const subjectId = subjectSelect.value;
+            let data = null;
             try {
-                const termId = reportTermId();
                 const [payload, reportPayload] = await Promise.all([
                     initialPayload ? Promise.resolve(initialPayload) : window.EaglesPerformance.load({
                         academicYearId: yearSelect.value,
                         termId: termSelect.value,
-                        classId: classSelect.value,
-                        subjectId: subjectSelect.value
+                        classId,
+                        subjectId
                     }),
                     termId ? window.EaglesAuth.adminReports({
                         termId,
-                        classId: classSelect.value
+                        classId,
+                        subjectId
                     }) : Promise.resolve({ reports: [] })
                 ]);
                 if (current !== requestSequence) return;
-                performanceReportLookup = new Map(reportPayload.reports.map(report =>
+                data = {
+                    performanceKeys: payload && typeof payload === "object" ? Object.keys(payload) : [],
+                    resultsIsArray: Array.isArray(payload?.results),
+                    resultCount: Array.isArray(payload?.results) ? payload.results.length : null,
+                    reportKeys: reportPayload && typeof reportPayload === "object" ? Object.keys(reportPayload) : [],
+                    reportsIsArray: Array.isArray(reportPayload?.reports),
+                    reportCount: Array.isArray(reportPayload?.reports) ? reportPayload.reports.length : null
+                };
+                const reports = Array.isArray(reportPayload?.reports) ? reportPayload.reports : [];
+                performanceReportLookup = new Map(reports.map(report =>
                     [`${report.studentId}:${report.classId}`, report]
                 ));
-                draw(payload.results);
+                draw(payload?.results);
             } catch (error) {
                 if (current !== requestSequence) return;
+                console.error("PERF FILTER ERROR:", error?.stack, { termId, classId, subjectId }, data);
                 output.innerHTML = `<section class="panel"><p class="form-error" role="alert">${esc(error.message || "Performance data could not be loaded.")}</p></section>`;
             }
         };
@@ -1438,6 +1575,16 @@
     });
 
     content.addEventListener("change", event => {
+        if (event.target.matches("[data-teacher-status-filter]")) {
+            teacherStatusFilter = event.target.value;
+            renderTeachers();
+            return;
+        }
+        if (event.target.matches("[data-student-status-filter]")) {
+            studentStatusFilter = event.target.value;
+            renderStudents();
+            return;
+        }
         const selectedKey = event.target.dataset.reportSelect;
         if (selectedKey) {
             if (event.target.checked) reportSelectedKeys.add(selectedKey);
@@ -1526,6 +1673,12 @@
             openForm("student");
             return;
         }
+        const deleteStudent = event.target.closest("[data-delete-student]");
+        if (deleteStudent) {
+            const student = studentRecords.find(record => record.id === deleteStudent.dataset.deleteStudent);
+            if (student) openDeleteConfirmation("student", student);
+            return;
+        }
         const editStudent = event.target.closest("[data-student-edit]");
         if (editStudent) {
             const student = studentRecords.find(record => record.id === editStudent.dataset.studentEdit);
@@ -1554,6 +1707,28 @@
         if (editTeacherSubjects) {
             const teacher = realTeachers.find(record => record.id === editTeacherSubjects.dataset.editTeacherSubjects);
             if (teacher) openTeacherSubjectEditor(teacher);
+            return;
+        }
+        const deleteTeacher = event.target.closest("[data-delete-teacher]");
+        if (deleteTeacher) {
+            const teacher = realTeachers.find(record => record.id === deleteTeacher.dataset.deleteTeacher);
+            if (teacher) openDeleteConfirmation("teacher", teacher);
+            return;
+        }
+        const activateTeacher = event.target.closest("[data-activate-teacher]");
+        if (activateTeacher) {
+            activateTeacher.disabled = true;
+            window.EaglesAuth.setTeacherActive(activateTeacher.dataset.activateTeacher, true)
+                .then(async () => {
+                    teacherRecordsLoaded = false;
+                    await loadTeacherRecords();
+                    showToast(teacherRecordsError
+                        ? `Teacher activated, but the list could not be refreshed: ${teacherRecordsError.message}`
+                        : "Teacher activated");
+                    if (activeView === "teachers") renderTeachers();
+                })
+                .catch(error => showToast(error.message || "Teacher could not be activated."))
+                .finally(() => { activateTeacher.disabled = false; });
             return;
         }
         const editClass = event.target.closest("[data-class-edit]");
@@ -1645,6 +1820,12 @@
     });
 
     form.addEventListener("submit", handleFormSubmit);
+    deleteDialog.querySelectorAll("[data-delete-cancel]").forEach(button => {
+        button.addEventListener("click", () => deleteDialog.close());
+    });
+    document.getElementById("confirmDeleteAction").addEventListener("click", event => {
+        performDeleteAction(event.currentTarget);
+    });
     dialog.addEventListener("close", () => {
         document.getElementById("saveRecordButton").hidden = false;
         editing = null;

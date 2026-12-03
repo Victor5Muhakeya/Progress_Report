@@ -17,7 +17,28 @@
     const content = document.getElementById("content");
     const viewCrumb = document.getElementById("viewCrumb");
     const viewAnnouncement = document.getElementById("viewAnnouncement");
-    const data = { teacher: null, academicYear: null, term: null, classes: [], subjects: [], students: [] };
+    const teacherToast = document.getElementById("teacherToast");
+    const chartLibraryReady = new Promise(resolve => {
+        if (typeof window.Chart === "function") {
+            resolve(true);
+            return;
+        }
+        const chartScript = document.querySelector("[data-chartjs]");
+        if (!chartScript) {
+            resolve(false);
+            return;
+        }
+        let settled = false;
+        const finish = loaded => {
+            if (settled) return;
+            settled = true;
+            resolve(loaded);
+        };
+        chartScript.addEventListener("load", () => finish(true), { once: true });
+        chartScript.addEventListener("error", () => finish(false), { once: true });
+        setTimeout(() => finish(typeof window.Chart === "function"), 5000);
+    });
+    const data = { teacher: null, academicYear: null, term: null, classes: [], subjects: [], students: [], terms: [] };
     const resultEntry = {
         terms: [],
         period: null,
@@ -26,12 +47,28 @@
         subjects: [],
         subjectId: "",
         students: [],
+        editingStudentIds: new Set(),
         loading: false,
         saving: false,
         error: ""
     };
+    const classAnalysis = {
+        termId: "",
+        classId: "",
+        subjectId: "",
+        terms: [],
+        classes: [],
+        subjects: [],
+        subjectSelectionInitialized: false,
+        rowsBySubject: new Map(),
+        loading: false,
+        error: "",
+        requestId: 0,
+        charts: []
+    };
     let activeView = "overview";
     let resultEntryRequest = 0;
+    let teacherToastTimer;
 
     function escapeHtml(value) {
         return String(value ?? "").replace(/[&<>"']/g, character => ({
@@ -41,6 +78,13 @@
 
     function heading(title, description) {
         return `<div class="page-heading"><div><p class="eyebrow">Teacher workspace</p><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p></div></div>`;
+    }
+
+    function showTeacherToast(message) {
+        teacherToast.textContent = message;
+        teacherToast.classList.add("visible");
+        clearTimeout(teacherToastTimer);
+        teacherToastTimer = setTimeout(() => teacherToast.classList.remove("visible"), 2600);
     }
 
     function stat(label, number, note) {
@@ -91,7 +135,8 @@
                         ? [...new Map(data.subjects.map(subject => [subject.id, subject])).values()].map(subject => `<tr><td class="primary-cell">${escapeHtml(subject.name)}</td><td>${escapeHtml([...new Set(data.subjects.filter(item => item.id === subject.id).map(item => item.className || "All enrolled classes"))].join(", "))}</td></tr>`).join("")
                         : '<tr><td class="empty-state" colspan="2">No subjects are assigned for the active year and term.</td></tr>'}</tbody></table></div>
                 </section>
-            </div>`;
+            </div>
+            ${renderClassAnalysis()}`;
     }
 
     function renderProfile() {
@@ -149,6 +194,8 @@
             </option>`).join("");
         const rows = resultEntry.students.map(student => {
             const mark = student.mark === null || student.mark === undefined ? "" : student.mark;
+            const saved = mark !== "";
+            const editing = resultEntry.editingStudentIds.has(student.id);
             const autoRemark = mark === "" ? "" : student.autoRemark;
             const customRemark = student.remark || "";
             const remark = customRemark || autoRemark;
@@ -156,7 +203,8 @@
                 <td class="primary-cell">${escapeHtml(student.fullName)}</td>
                 <td>${escapeHtml(student.admissionNumber)}</td>
                 <td><input class="form-control result-mark" data-result-mark type="number" min="0" max="100" step="any"
-                    value="${escapeHtml(mark)}" aria-label="Mark for ${escapeHtml(student.fullName)}" required></td>
+                    value="${escapeHtml(mark)}" aria-label="Mark for ${escapeHtml(student.fullName)}"
+                    ${resultEntry.saving || (saved && !editing) ? "disabled" : ""} required></td>
                 <td><strong data-result-grade>${mark === "" ? "—" : escapeHtml(gradeFor(mark))}</strong></td>
                 <td><strong data-result-position>${escapeHtml(student.position || "—")}</strong></td>
                 <td><input class="form-control result-remark" data-result-remark
@@ -164,10 +212,20 @@
                     data-auto-filled="${customRemark ? "false" : "true"}"
                     value="${escapeHtml(remark)}" maxlength="1000"
                     aria-label="Teacher's remark for ${escapeHtml(student.fullName)}"
-                    placeholder="${escapeHtml(autoRemark || "Optional")}" ></td>
+                    placeholder="${escapeHtml(autoRemark || "Optional")}"
+                    ${resultEntry.saving || (saved && !editing) ? "disabled" : ""}></td>
+                <td>${saved ? '<span class="status-pill complete">Saved</span>' : '<span class="status-pill pending">Not saved</span>'}</td>
+                <td>${saved
+                    ? editing
+                        ? `<div class="result-row-actions"><button class="button button-primary" type="button" data-result-update="${escapeHtml(student.id)}" ${resultEntry.saving ? "disabled" : ""}>Update</button><button class="button button-outline" type="button" data-result-cancel="${escapeHtml(student.id)}" ${resultEntry.saving ? "disabled" : ""}>Cancel</button></div>`
+                        : `<button class="text-action" type="button" data-result-edit="${escapeHtml(student.id)}" ${resultEntry.saving || !resultEntry.period?.isOpen ? "disabled" : ""}>Edit</button>`
+                    : "—"}</td>
             </tr>`;
         }).join("");
-        const canSave = resultEntry.period?.isOpen &&
+        const hasUnsaved = resultEntry.students.some(student =>
+            student.mark === null || student.mark === undefined
+        );
+        const canSave = hasUnsaved && resultEntry.period?.isOpen &&
             resultEntry.classId && resultEntry.subjectId && resultEntry.students.length > 0;
         return `${heading("My Results", "Enter marks for every student in a class and subject assigned to you.")}
             <section class="panel results-entry-panel">
@@ -196,17 +254,17 @@
                     ? `<p class="form-help">This term is closed. Marks can only be saved to an open term.</p>` : ""}
                 ${resultEntry.subjectId ? `<div class="table-scroll">
                     <table class="results-entry-table">
-                        <thead><tr><th>Student</th><th>Admission no.</th><th>Mark</th><th>Grade</th><th>Position</th><th>Teacher's remark</th></tr></thead>
-                        <tbody>${rows || `<tr><td class="empty-state" colspan="6">No active students are enrolled in this class.</td></tr>`}</tbody>
+                        <thead><tr><th>Student</th><th>Admission no.</th><th>Mark</th><th>Grade</th><th>Position</th><th>Teacher's remark</th><th>Status</th><th></th></tr></thead>
+                        <tbody>${rows || `<tr><td class="empty-state" colspan="8">No active students are enrolled in this class.</td></tr>`}</tbody>
                     </table>
                 </div>
-                <div class="results-entry-actions">
+                ${hasUnsaved ? `<div class="results-entry-actions">
                     <span class="form-help">Grades and positions are calculated automatically. The suggested remark follows the grading scale; you can replace it with a custom remark.</span>
                     <button class="button button-primary" type="button" data-save-class-results
                         ${canSave && !resultEntry.saving ? "" : "disabled"}>
                         ${resultEntry.saving ? "Saving…" : "Save class results"}
                     </button>
-                </div>` : `<p class="form-help">Choose a term, class, and one of your assigned subjects to load the class list.</p>`}
+                </div>` : ""}` : `<p class="form-help">Choose a term, class, and one of your assigned subjects to load the class list.</p>`}
             </section>`;
     }
 
@@ -220,11 +278,11 @@
         try {
             const payload = await window.EaglesAuth.teacherResultEntry(filters);
             if (requestId !== resultEntryRequest) return;
-            resultEntry.terms = payload.terms || [];
+            resultEntry.terms = Array.isArray(payload?.terms) ? payload.terms : [];
             resultEntry.period = payload.period;
-            resultEntry.classes = payload.classes || [];
-            resultEntry.subjects = payload.subjects || [];
-            resultEntry.students = payload.students || [];
+            resultEntry.classes = Array.isArray(payload?.classes) ? payload.classes : [];
+            resultEntry.subjects = Array.isArray(payload?.subjects) ? payload.subjects : [];
+            resultEntry.students = Array.isArray(payload?.students) ? payload.students : [];
         } catch (error) {
             if (requestId !== resultEntryRequest) return;
             resultEntry.error = error.message || "Results could not be loaded.";
@@ -290,7 +348,7 @@
         })[gradeFor(mark)] || "";
     }
 
-    async function saveClassResults() {
+    async function saveClassResults({ studentId } = {}) {
         const rows = [...content.querySelectorAll("[data-result-row]")];
         const results = rows.map(row => {
             const markValue = row.querySelector("[data-result-mark]").value.trim();
@@ -321,18 +379,300 @@
                 subjectId: resultEntry.subjectId,
                 rows: results
             });
+            const selectedClass = resultEntry.classes.find(item => item.id === resultEntry.classId);
+            const selectedSubject = resultEntry.subjects.find(item => item.id === resultEntry.subjectId);
+            const successMessage = studentId
+                ? "Result updated"
+                : `Results saved for ${selectedClass?.name || "the selected class"} - ${selectedSubject?.name || "the selected subject"}, ${resultEntry.period.termName}`;
+            resultEntry.editingStudentIds.clear();
             await loadResultEntry({
                 termId: resultEntry.period.termId,
                 classId: resultEntry.classId,
                 subjectId: resultEntry.subjectId
             });
             resultEntry.error = "";
+            showTeacherToast(successMessage);
         } catch (error) {
             resultEntry.error = error.message || "Class results could not be saved.";
         } finally {
             resultEntry.saving = false;
             if (activeView === "results") content.innerHTML = renderResults();
             updateResultPreviews();
+        }
+    }
+
+    function renderClassAnalysis() {
+        const terms = classAnalysis.terms.map(term => `
+            <option value="${escapeHtml(term.termId)}" ${classAnalysis.termId === term.termId ? "selected" : ""}>
+                ${escapeHtml(`${term.termName} / ${term.academicYear}`)}
+            </option>`).join("");
+        const classes = classAnalysis.classes.map(item => `
+            <option value="${escapeHtml(item.id)}" ${classAnalysis.classId === item.id ? "selected" : ""}>
+                ${escapeHtml(`${item.name}${item.stream ? ` · ${item.stream}` : ""}`)}
+            </option>`).join("");
+        const subjects = classAnalysis.subjects.map(item => `
+            <option value="${escapeHtml(item.id)}" ${classAnalysis.subjectId === item.id ? "selected" : ""}>
+                ${escapeHtml(item.name)}
+            </option>`).join("");
+        const { totalStudents, studentsWithResults, averageMark, passRate, hasResults } =
+            classAnalysisMetrics();
+        const selectedClass = classAnalysis.classes.find(item => item.id === classAnalysis.classId);
+        const selectedSubject = classAnalysis.subjects.find(item => item.id === classAnalysis.subjectId);
+        const selectedTerm = classAnalysis.terms.find(item => item.termId === classAnalysis.termId);
+        const emptyScope = [
+            selectedClass?.name || "the selected class",
+            selectedSubject?.name
+        ].filter(Boolean).join(" - ");
+        const emptyTerm = selectedTerm?.termName || "selected term";
+        const chartContent = classAnalysis.loading
+            ? `<p class="form-help">Loading saved class results…</p>`
+            : classAnalysis.error
+                ? `<p class="form-error" role="alert">${escapeHtml(classAnalysis.error)}</p>`
+                : !hasResults
+                    ? `<p class="class-analysis-empty" role="status">No results yet for ${escapeHtml(emptyScope)}, ${escapeHtml(emptyTerm)}</p>`
+                    : `<div class="analysis-chart-grid">
+                        <article class="analysis-chart-card"><h3>${classAnalysis.subjectId ? "Average mark per student" : "Average mark per subject"}</h3><div class="analysis-canvas-wrap"><canvas id="analysisAverageChart" aria-label="Average mark chart"></canvas></div></article>
+                        <article class="analysis-chart-card"><h3>Pass vs Fail</h3><div class="analysis-canvas-wrap"><canvas id="analysisPassChart" aria-label="Pass and fail chart"></canvas></div></article>
+                        <article class="analysis-chart-card"><h3>Grade distribution</h3><div class="analysis-canvas-wrap"><canvas id="analysisGradeChart" aria-label="Grade distribution chart"></canvas></div></article>
+                        <article class="analysis-chart-card"><h3>${classAnalysis.subjectId ? "Top and bottom students in subject" : "Top and bottom students by average"}</h3><div class="analysis-canvas-wrap"><canvas id="analysisRankingChart" aria-label="Top and bottom student chart"></canvas></div></article>
+                    </div>`;
+        return `<section class="panel class-analysis-panel" id="classAnalysisSection" aria-labelledby="classAnalysisTitle">
+            <div class="panel-heading"><div><h2 id="classAnalysisTitle">Class Analysis</h2><p>Explore saved results for your assigned classes and subjects.</p></div></div>
+            <div class="analysis-filters">
+                <label>Term<select class="form-control" data-analysis-filter="termId"><option value="">Select a term</option>${terms}</select></label>
+                <label>Class<select class="form-control" data-analysis-filter="classId"><option value="">Select a class</option>${classes}</select></label>
+                <label>Subject<select class="form-control" data-analysis-filter="subjectId"><option value="">All subjects</option>${subjects}</select></label>
+            </div>
+            <div class="analysis-stats-grid">
+                ${analysisStat("Total students", totalStudents)}
+                ${analysisStat("Students with results", studentsWithResults)}
+                ${analysisStat("Class average", averageMark === null ? "—" : `${averageMark.toFixed(1)}%`)}
+                ${analysisStat("Pass rate", passRate === null ? "—" : `${passRate.toFixed(1)}%`)}
+            </div>
+            ${chartContent}
+        </section>`;
+    }
+
+    function analysisStat(label, value) {
+        return `<article class="analysis-stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></article>`;
+    }
+
+    function classAnalysisResults() {
+        const entries = classAnalysis.subjectId
+            ? [[classAnalysis.subjectId, classAnalysis.rowsBySubject.get(classAnalysis.subjectId) || []]]
+            : [...classAnalysis.rowsBySubject.entries()];
+        return entries.flatMap(([subjectId, students]) =>
+            (Array.isArray(students) ? students : [])
+                .filter(student => student.mark !== null && student.mark !== undefined &&
+                    Number.isFinite(Number(student.mark)))
+                .map(student => ({
+                    studentId: student.id,
+                    studentName: student.fullName,
+                    subjectId,
+                    mark: Number(student.mark),
+                    grade: gradeFor(student.mark)
+                }))
+        );
+    }
+
+    function classAnalysisMetrics() {
+        const allStudents = [...classAnalysis.rowsBySubject.values()]
+            .flatMap(students => Array.isArray(students) ? students : []);
+        const totalStudents = Number(
+            classAnalysis.classes.find(item => item.id === classAnalysis.classId)?.studentCount ||
+            allStudents.length
+        );
+        const results = classAnalysisResults();
+        const averages = studentAverages(results);
+        const markedStudents = averages.filter(item => item.average !== null);
+        return {
+            totalStudents,
+            studentsWithResults: markedStudents.length,
+            averageMark: markedStudents.length
+                ? markedStudents.reduce((sum, item) => sum + item.average, 0) / markedStudents.length
+                : null,
+            passRate: markedStudents.length
+                ? markedStudents.filter(item => item.average >= 40).length * 100 / markedStudents.length
+                : null,
+            hasResults: results.length > 0
+        };
+    }
+
+    function studentAverages(results) {
+        const marksByStudent = new Map();
+        results.forEach(result => {
+            if (!marksByStudent.has(result.studentId)) {
+                marksByStudent.set(result.studentId, {
+                    id: result.studentId,
+                    name: result.studentName,
+                    marks: []
+                });
+            }
+            marksByStudent.get(result.studentId).marks.push(result.mark);
+        });
+        return [...marksByStudent.values()].map(item => ({
+            id: item.id,
+            name: item.name,
+            average: item.marks.length
+                ? item.marks.reduce((sum, mark) => sum + mark, 0) / item.marks.length
+                : null
+        }));
+    }
+
+    function destroyClassAnalysisCharts() {
+        classAnalysis.charts.forEach(chart => chart.destroy());
+        classAnalysis.charts = [];
+    }
+
+    function replaceClassAnalysisSection() {
+        const section = content.querySelector("#classAnalysisSection");
+        if (!section) return;
+        destroyClassAnalysisCharts();
+        const replacement = document.createElement("template");
+        replacement.innerHTML = renderClassAnalysis();
+        section.replaceWith(replacement.content.firstElementChild);
+        if (!classAnalysis.loading && !classAnalysis.error && classAnalysisMetrics().hasResults) {
+            drawClassAnalysisCharts();
+        }
+    }
+
+    function drawClassAnalysisCharts() {
+        if (typeof window.Chart !== "function") {
+            classAnalysis.error = "Charts could not be loaded. Check your connection and refresh.";
+            replaceClassAnalysisSection();
+            return;
+        }
+        const results = classAnalysisResults();
+        const averages = studentAverages(results)
+            .filter(item => item.average !== null)
+            .sort((first, second) => second.average - first.average);
+        const averageLabels = classAnalysis.subjectId
+            ? (classAnalysis.rowsBySubject.get(classAnalysis.subjectId) || [])
+                .filter(item => item.mark !== null && item.mark !== undefined)
+                .map(item => item.fullName)
+            : [...classAnalysis.rowsBySubject.keys()].map(subjectId =>
+                classAnalysis.subjects.find(subject => subject.id === subjectId)?.name || "Subject"
+            );
+        const averageValues = classAnalysis.subjectId
+            ? (classAnalysis.rowsBySubject.get(classAnalysis.subjectId) || [])
+                .filter(item => item.mark !== null && item.mark !== undefined)
+                .map(item => Number(item.mark))
+            : [...classAnalysis.rowsBySubject.entries()].map(([, students]) => {
+                const marks = (Array.isArray(students) ? students : [])
+                    .filter(item => item.mark !== null && item.mark !== undefined)
+                    .map(item => Number(item.mark));
+                return marks.length ? marks.reduce((sum, mark) => sum + mark, 0) / marks.length : 0;
+            });
+        const passItems = averages.filter(item => item.average >= 40).length;
+        const failItems = averages.length - passItems;
+        const gradeCounts = { A: 0, B: 0, C: 0, D: 0, E: 0, F: 0 };
+        results.forEach(item => {
+            gradeCounts[item.grade] = (gradeCounts[item.grade] || 0) + 1;
+        });
+        const topStudents = averages.slice(0, 5);
+        const topStudentIds = new Set(topStudents.map(item => item.id));
+        const ranking = classAnalysis.subjectId
+            ? topStudents
+            : [
+                ...topStudents,
+                ...averages.slice(-5).reverse().filter(item => !topStudentIds.has(item.id))
+            ];
+        const palette = ["#245c4b", "#4f8e6e", "#81a975", "#d5b44f", "#d78a4d", "#b95248"];
+        const commonScales = {
+            y: { beginAtZero: true, max: 100, grid: { color: "#edf0eb" }, ticks: { color: "#62736a" } },
+            x: { grid: { display: false }, ticks: { color: "#62736a" } }
+        };
+        classAnalysis.charts = [
+            new window.Chart(document.getElementById("analysisAverageChart"), {
+                type: "bar",
+                data: { labels: averageLabels, datasets: [{ label: "Average mark", data: averageValues, backgroundColor: palette[0], borderRadius: 4 }] },
+                options: { responsive: true, maintainAspectRatio: false, scales: commonScales, plugins: { legend: { display: false } } }
+            }),
+            new window.Chart(document.getElementById("analysisPassChart"), {
+                type: "doughnut",
+                data: { labels: ["Pass", "Fail"], datasets: [{ data: [passItems, failItems], backgroundColor: [palette[0], "#d78a4d"], borderColor: "#fffefa", borderWidth: 3 }] },
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: "bottom", labels: { color: "#62736a", usePointStyle: true, padding: 18 } } } }
+            }),
+            new window.Chart(document.getElementById("analysisGradeChart"), {
+                type: "bar",
+                data: { labels: Object.keys(gradeCounts), datasets: [{ label: "Students", data: Object.values(gradeCounts), backgroundColor: palette, borderRadius: 4 }] },
+                options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { precision: 0, color: "#62736a" }, grid: { color: "#edf0eb" } }, x: commonScales.x }, plugins: { legend: { display: false } } }
+            }),
+            new window.Chart(document.getElementById("analysisRankingChart"), {
+                type: "bar",
+                data: { labels: ranking.map(item => item.name), datasets: [{ label: "Average mark", data: ranking.map(item => item.average), backgroundColor: ranking.map((item, index) => !classAnalysis.subjectId && index >= 5 ? "#d78a4d" : palette[0]), borderRadius: 4 }] },
+                options: { indexAxis: "y", responsive: true, maintainAspectRatio: false, scales: { x: { beginAtZero: true, max: 100, grid: { color: "#edf0eb" }, ticks: { color: "#62736a" } }, y: { grid: { display: false }, ticks: { color: "#62736a" } } }, plugins: { legend: { display: false } } }
+            })
+        ];
+    }
+
+    async function loadClassAnalysis() {
+        const requestId = ++classAnalysis.requestId;
+        classAnalysis.loading = true;
+        classAnalysis.error = "";
+        replaceClassAnalysisSection();
+        try {
+            const firstPayload = await window.EaglesAuth.teacherClassResults(
+                classAnalysis.termId ? { termId: classAnalysis.termId } : {}
+            );
+            if (requestId !== classAnalysis.requestId) return;
+            classAnalysis.terms = Array.isArray(firstPayload?.terms) ? firstPayload.terms : [];
+            if (!classAnalysis.termId || !classAnalysis.terms.some(term => term.termId === classAnalysis.termId)) {
+                classAnalysis.termId = data.term?.id &&
+                    classAnalysis.terms.some(term => term.termId === data.term.id)
+                    ? data.term.id
+                    : classAnalysis.terms[0]?.termId || "";
+            }
+            const availableClasses = Array.isArray(firstPayload?.classes) ? firstPayload.classes : [];
+            classAnalysis.classId = availableClasses.some(item => item.id === classAnalysis.classId)
+                ? classAnalysis.classId
+                : availableClasses[0]?.id || "";
+            classAnalysis.classes = availableClasses;
+            if (!classAnalysis.termId || !classAnalysis.classId) {
+                classAnalysis.subjects = [];
+                classAnalysis.subjectId = "";
+                classAnalysis.rowsBySubject = new Map();
+                return;
+            }
+            const classPayload = await window.EaglesAuth.teacherClassResults({
+                termId: classAnalysis.termId,
+                classId: classAnalysis.classId
+            });
+            if (requestId !== classAnalysis.requestId) return;
+            classAnalysis.subjects = Array.isArray(classPayload?.subjects) ? classPayload.subjects : [];
+            classAnalysis.classes = Array.isArray(classPayload?.classes) ? classPayload.classes : availableClasses;
+            const selectedSubjectIsAvailable = classAnalysis.subjects.some(item =>
+                item.id === classAnalysis.subjectId
+            );
+            if (!classAnalysis.subjectSelectionInitialized || (classAnalysis.subjectId && !selectedSubjectIsAvailable)) {
+                classAnalysis.subjectId = classAnalysis.subjects[0]?.id || "";
+            }
+            classAnalysis.subjectSelectionInitialized = true;
+            const subjectsToLoad = classAnalysis.subjectId
+                ? classAnalysis.subjects.filter(subject => subject.id === classAnalysis.subjectId)
+                : classAnalysis.subjects;
+            const entries = await Promise.all(subjectsToLoad.map(async subject => {
+                const payload = await window.EaglesAuth.teacherClassResults({
+                    termId: classAnalysis.termId,
+                    classId: classAnalysis.classId,
+                    subjectId: subject.id
+                });
+                return [subject.id, Array.isArray(payload?.students) ? payload.students : []];
+            }));
+            if (requestId !== classAnalysis.requestId) return;
+            classAnalysis.rowsBySubject = new Map(entries);
+            if (classAnalysisMetrics().hasResults) {
+                await chartLibraryReady;
+                if (requestId !== classAnalysis.requestId) return;
+            }
+        } catch (error) {
+            if (requestId !== classAnalysis.requestId) return;
+            classAnalysis.error = error.message || "Class analysis could not be loaded.";
+        } finally {
+            if (requestId === classAnalysis.requestId) {
+                classAnalysis.loading = false;
+                replaceClassAnalysisSection();
+            }
         }
     }
 
@@ -372,6 +712,11 @@
         });
         setMenuOpen(false);
         if (view === "results" && !resultEntry.terms.length) loadResultEntry();
+        if (view === "overview") {
+            loadClassAnalysis();
+        } else {
+            destroyClassAnalysisCharts();
+        }
     }
 
     function showLoadError(error) {
@@ -391,14 +736,15 @@
             data.teacher = body.teacherProfile;
             data.academicYear = body.academicYear;
             data.term = body.term;
+            classAnalysis.termId = data.term?.id || "";
             const [classes, subjects, students] = await Promise.all([
                 window.EaglesAuth.teacherClasses(),
                 window.EaglesAuth.teacherSubjects(),
                 window.EaglesAuth.teacherStudents()
             ]);
-            data.classes = classes;
-            data.subjects = subjects;
-            data.students = students;
+            data.classes = Array.isArray(classes) ? classes : [];
+            data.subjects = Array.isArray(subjects) ? subjects : [];
+            data.students = Array.isArray(students) ? students : [];
             const periodYear = data.academicYear?.label || "Not set";
             const periodTerm = data.term?.name || "Not set";
             document.getElementById("academicYear").textContent = periodYear;
@@ -425,14 +771,25 @@
     });
     content.addEventListener("change", event => {
         const target = event.target;
+        if (target.matches("[data-analysis-filter]")) {
+            classAnalysis[target.dataset.analysisFilter] = target.value;
+            classAnalysis.subjectSelectionInitialized =
+                target.dataset.analysisFilter === "subjectId";
+            classAnalysis.rowsBySubject = new Map();
+            loadClassAnalysis();
+            return;
+        }
         if (target.matches("[data-result-term]") && target.value) {
+            resultEntry.editingStudentIds.clear();
             loadResultEntry({ termId: target.value });
         } else if (target.matches("[data-result-class]") && target.value) {
+            resultEntry.editingStudentIds.clear();
             loadResultEntry({
                 termId: resultEntry.period?.termId,
                 classId: target.value
             });
         } else if (target.matches("[data-result-subject]") && target.value) {
+            resultEntry.editingStudentIds.clear();
             loadResultEntry({
                 termId: resultEntry.period?.termId,
                 classId: resultEntry.classId,
@@ -448,6 +805,24 @@
         }
     });
     content.addEventListener("click", async event => {
+        const editResult = event.target.closest("[data-result-edit]");
+        if (editResult) {
+            resultEntry.editingStudentIds.add(editResult.dataset.resultEdit);
+            content.innerHTML = renderResults();
+            return;
+        }
+        const cancelResultEdit = event.target.closest("[data-result-cancel]");
+        if (cancelResultEdit) {
+            resultEntry.editingStudentIds.delete(cancelResultEdit.dataset.resultCancel);
+            content.innerHTML = renderResults();
+            updateResultPreviews();
+            return;
+        }
+        const updateResult = event.target.closest("[data-result-update]");
+        if (updateResult) {
+            await saveClassResults({ studentId: updateResult.dataset.resultUpdate });
+            return;
+        }
         if (event.target.closest("[data-save-class-results]")) {
             await saveClassResults();
             return;

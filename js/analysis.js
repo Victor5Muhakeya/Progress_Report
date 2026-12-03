@@ -158,15 +158,42 @@
         document.getElementById("classAverage").textContent = "-";
         document.getElementById("subjectCount").textContent = "0";
         gradeGrid.replaceChildren();
-        document.getElementById("subjectChartWrap").innerHTML = `<div class="empty-chart">${message}</div>`;
-        document.getElementById("gradeChartWrap").innerHTML = `<div class="empty-chart">${message}</div>`;
-        learnerRows.innerHTML = `<tr><td class="empty-chart" colspan="5">${message}</td></tr>`;
+        [document.getElementById("subjectChartWrap"), document.getElementById("gradeChartWrap")]
+            .forEach(container => {
+                const emptyState = document.createElement("div");
+                emptyState.className = "empty-chart";
+                emptyState.textContent = message;
+                container.replaceChildren(emptyState);
+            });
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.className = "empty-chart";
+        cell.colSpan = 5;
+        cell.textContent = message;
+        row.appendChild(cell);
+        learnerRows.replaceChildren(row);
         document.getElementById("classSubtitle").textContent = message;
     }
 
-    function renderResults(results) {
+    function noResultsMessage() {
+        const selectedClass = classSelect.value
+            ? classSelect.selectedOptions[0]?.textContent
+            : "";
+        const selectedSubject = subjectSelect.value
+            ? subjectSelect.selectedOptions[0]?.textContent
+            : "";
+        const scope = [selectedClass, selectedSubject].filter(Boolean).join(" - ") ||
+            "the selected filters";
+        const term = termSelect.value
+            ? termSelect.selectedOptions[0]?.textContent
+            : "selected term";
+        return `No results for ${scope}, ${term} yet.`;
+    }
+
+    function renderResults(resultRows) {
+        const results = Array.isArray(resultRows) ? resultRows : [];
         if (!results.length) {
-            clearResults("No data yet. Add classes, students and reports to see analysis.");
+            clearResults(noResultsMessage());
             return;
         }
         const scores = results.map(result => Number(result.mark));
@@ -249,13 +276,30 @@
             classId: classSelect.value,
             subjectId: subjectSelect.value
         };
+        let data = null;
         try {
-            const data = await window.EaglesPerformance.load(filters);
+            data = await window.EaglesPerformance.load({
+                academicYearId: filters.academicYearId,
+                termId: filters.termId
+            });
             if (currentRequestId !== requestId) return;
             if (!options) populateOptions(data);
-            renderResults(data.results);
+            const results = Array.isArray(data?.results) ? data.results : [];
+            renderResults(results.filter(result =>
+                (!filters.classId || result.classId === filters.classId) &&
+                (!filters.subjectId || result.subjectId === filters.subjectId)
+            ));
         } catch (error) {
             if (currentRequestId !== requestId) return;
+            console.error("PERF FILTER ERROR:", error?.stack, {
+                termId: filters.termId,
+                classId: filters.classId,
+                subjectId: filters.subjectId
+            }, data && {
+                keys: Object.keys(data),
+                resultsIsArray: Array.isArray(data.results),
+                resultCount: Array.isArray(data.results) ? data.results.length : null
+            });
             notice.textContent = error.message || "Performance data could not be loaded.";
             notice.hidden = false;
             clearResults("Performance data is unavailable.");

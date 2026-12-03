@@ -41,6 +41,7 @@
 
     async function request(path, options = {}) {
         const headers = new Headers(options.headers || {});
+        headers.set("Cache-Control", "no-cache");
         if (options.body) headers.set("Content-Type", "application/json");
         if (["POST", "PUT", "PATCH", "DELETE"].includes((options.method || "GET").toUpperCase())) {
             const csrfKey = path.startsWith("/auth/teacher/") || path.startsWith("/teacher/")
@@ -52,6 +53,7 @@
 
         const response = await fetch(apiUrl(path), {
             ...options,
+            cache: "no-store",
             headers,
             credentials: "include"
         });
@@ -154,10 +156,40 @@
             if (!response.ok) throw new Error(body?.error || "Teachers could not be loaded.");
             return body.teachers;
         },
+        async deleteTeacher(id) {
+            const { response, body } = await request(`/admin/teachers/${encodeURIComponent(id)}`, {
+                method: "DELETE"
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher could not be deleted.");
+            return body;
+        },
+        async setTeacherActive(id, isActive) {
+            const { response, body } = await request(`/admin/teachers/${encodeURIComponent(id)}/active`, {
+                method: "PATCH",
+                body: JSON.stringify({ isActive })
+            });
+            if (!response.ok) throw new Error(body?.error || "Teacher status could not be updated.");
+            return body.teacher;
+        },
         async students() {
             const { response, body } = await request("/admin/students");
             if (!response.ok) throw new Error(body?.error || "Students could not be loaded.");
             return body.students;
+        },
+        async deleteStudent(id) {
+            const { response, body } = await request(`/admin/students/${encodeURIComponent(id)}`, {
+                method: "DELETE"
+            });
+            if (!response.ok) throw new Error(body?.error || "Student could not be deleted.");
+            return body;
+        },
+        async archiveStudent(id) {
+            const { response, body } = await request(`/admin/students/${encodeURIComponent(id)}/archive`, {
+                method: "POST",
+                body: JSON.stringify({})
+            });
+            if (!response.ok) throw new Error(body?.error || "Student could not be archived.");
+            return body.student;
         },
         async classes() {
             const { response, body } = await request("/admin/classes");
@@ -360,6 +392,17 @@
             const suffix = queryString ? `?${queryString}` : "";
             const { response, body } = await request(`/teacher/result-entry${suffix}`);
             if (!response.ok) throw new Error(body?.error || "Result entry could not be loaded.");
+            return body;
+        },
+        async teacherClassResults(filters = {}) {
+            const query = new URLSearchParams();
+            Object.entries(filters).forEach(([key, value]) => {
+                if (value) query.set(key, value);
+            });
+            const queryString = query.toString();
+            const suffix = queryString ? `?${queryString}` : "";
+            const { response, body } = await request(`/teacher/result-entry${suffix}`);
+            if (!response.ok) throw new Error(body?.error || "Class results could not be loaded.");
             return body;
         },
         async saveTeacherClassResults(results) {
