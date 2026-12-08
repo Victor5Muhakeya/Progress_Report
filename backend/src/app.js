@@ -43,6 +43,7 @@ export function createApp({
         next();
     });
     application.use("/api/teacher/results", express.json({ limit: "2mb" }));
+    application.use("/api/admin/reports/download", express.json({ limit: "128kb" }));
     application.use(express.json({ limit: "16kb" }));
     application.use("/api/health", createHealthRouter(poolProvider));
     application.use("/api/auth", createAuthRouter({ poolProvider, appConfig }));

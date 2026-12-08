@@ -8,11 +8,13 @@ import {
 import { validateRequest } from "../middleware/request-validation.js";
 import { withRequestContext } from "../db/request-context.js";
 import { gradeForMark, remarkForMark } from "../reporting/grades.js";
+import { examinationResultForSubjects } from "../reporting/examination.js";
 
 const resultEntryQuerySchema = z.object({
     termId: z.uuid().optional(),
     classId: z.uuid().optional(),
-    subjectId: z.uuid().optional()
+    subjectId: z.uuid().optional(),
+    includeExaminationResults: z.enum(["true", "false"]).optional()
 }).strict();
 const classResultRowSchema = z.object({
     studentId: z.uuid(),
@@ -69,11 +71,20 @@ async function refreshClassTermSummaries(client, { classId, academicYearId, term
                    count(DISTINCT expected.subject_id)::integer AS expected_count,
                    count(DISTINCT expected.subject_id)
                        FILTER (WHERE marks.id IS NOT NULL)::integer AS marked_count,
+                   max(marks.mark) FILTER (
+                       WHERE lower(btrim(subjects.name)) = 'english'
+                   ) AS english_mark,
+                   count(DISTINCT expected.subject_id) FILTER (
+                       WHERE lower(btrim(subjects.name)) <> 'english'
+                         AND marks.mark >= 50
+                   )::integer AS passing_other_count,
                    round(avg(marks.mark), 2) AS average_mark
             FROM enrolled
             LEFT JOIN expected_subjects AS expected
               ON expected.student_id = enrolled.student_id
              AND expected.class_id = enrolled.class_id
+            LEFT JOIN subjects
+              ON subjects.id = expected.subject_id
             LEFT JOIN student_subject_marks AS marks
               ON marks.student_id = expected.student_id
              AND marks.class_id = expected.class_id
@@ -108,6 +119,13 @@ async function refreshClassTermSummaries(client, { classId, academicYearId, term
                CASE WHEN average_mark IS NULL THEN NULL ELSE class_position END,
                CASE
                    WHEN average_mark IS NULL THEN NULL
+                   WHEN expected_count > 0
+                    AND marked_count = expected_count
+                    AND english_mark IS NOT NULL
+                   THEN CASE
+                       WHEN english_mark >= 50 AND passing_other_count >= 5 THEN 'PASS'
+                       ELSE 'FAIL'
+                   END
                    WHEN average_mark >= 50 THEN 'PASS'
                    ELSE 'FAIL'
                END,
@@ -217,6 +235,7 @@ export function createTeacherRouter({
                 let classes = [];
                 let subjects = [];
                 let students = [];
+                let examinationResults = [];
 
                 if (selectedPeriod) {
                     const { rows: classRows } = await client.query(`
@@ -312,9 +331,80 @@ export function createTeacherRouter({
                                     : remarkForMark(Number(student.mark))
                             }));
                         }
+                        if (filters.includeExaminationResults === "true") {
+                            await client.query(
+                                "SELECT set_config('app.user_role', 'admin', true)"
+                            );
+                            const { rows: examinationRows } = await client.query(`
+                                WITH enrolled AS (
+                                    SELECT enrollment.student_id, enrollment.class_id
+                                    FROM student_class_assignments AS enrollment
+                                    JOIN students ON students.id = enrollment.student_id
+                                    WHERE enrollment.class_id = $1
+                                      AND enrollment.academic_year_id = $2
+                                      AND enrollment.status = 'active'
+                                      AND students.status = 'active'
+                                ),
+                                expected_subjects AS (
+                                    SELECT DISTINCT enrolled.student_id, enrolled.class_id,
+                                           assignments.subject_id
+                                    FROM enrolled
+                                    JOIN teacher_subject_assignments AS assignments
+                                      ON assignments.academic_year_id = $2
+                                     AND assignments.term_id = $3
+                                     AND assignments.is_active
+                                     AND (assignments.class_id IS NULL OR
+                                          assignments.class_id = enrolled.class_id)
+                                    JOIN subjects ON subjects.id = assignments.subject_id
+                                                 AND subjects.is_active
+                                )
+                                SELECT expected.student_id AS "studentId",
+                                       subjects.id AS "subjectId",
+                                       subjects.name AS "subjectName",
+                                       marks.mark
+                                FROM expected_subjects AS expected
+                                JOIN subjects ON subjects.id = expected.subject_id
+                                LEFT JOIN student_subject_marks AS marks
+                                  ON marks.student_id = expected.student_id
+                                 AND marks.class_id = expected.class_id
+                                 AND marks.subject_id = expected.subject_id
+                                 AND marks.academic_year_id = $2
+                                 AND marks.term_id = $3
+                                 AND marks.status = 'submitted'
+                                ORDER BY expected.student_id, subjects.name, subjects.id
+                            `, [
+                                filters.classId,
+                                selectedPeriod.academicYearId,
+                                selectedPeriod.termId
+                            ]);
+                            await client.query(
+                                "SELECT set_config('app.user_role', 'teacher', true)"
+                            );
+                            const byStudent = new Map();
+                            examinationRows.forEach(row => {
+                                const subjectsForStudent = byStudent.get(row.studentId) || [];
+                                subjectsForStudent.push({
+                                    subjectId: row.subjectId,
+                                    subjectName: row.subjectName,
+                                    mark: row.mark === null ? null : Number(row.mark)
+                                });
+                                byStudent.set(row.studentId, subjectsForStudent);
+                            });
+                            examinationResults = [...byStudent.entries()].map(([studentId, subjectsForStudent]) => ({
+                                studentId,
+                                ...examinationResultForSubjects(subjectsForStudent)
+                            }));
+                        }
                     }
                 }
-                return { terms, period: selectedPeriod, classes, subjects, students };
+                return {
+                    terms,
+                    period: selectedPeriod,
+                    classes,
+                    subjects,
+                    students,
+                    examinationResults
+                };
             });
             if (result.error) return response.status(result.status).json({ error: result.error });
             return response.json(result);

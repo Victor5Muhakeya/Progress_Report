@@ -62,6 +62,29 @@
             : null;
     }
 
+    function examinationForSubjects(subjects) {
+        const english = subjects.find(subject =>
+            String(subject.subjectName || "").trim().toLowerCase() === "english"
+        );
+        const englishMark = english && Number.isFinite(Number(english.mark))
+            ? Number(english.mark)
+            : null;
+        const complete = subjects.length > 0 && subjects.every(subject =>
+            subject.mark !== "" && subject.mark !== null && subject.mark !== undefined &&
+            Number.isFinite(Number(subject.mark))
+        );
+        const passingOtherCount = subjects.filter(subject =>
+            String(subject.subjectName || "").trim().toLowerCase() !== "english" &&
+            subject.mark !== "" && subject.mark !== null && subject.mark !== undefined &&
+            Number.isFinite(Number(subject.mark)) && Number(subject.mark) >= 50
+        ).length;
+        return !complete || englishMark === null
+            ? "INCOMPLETE"
+            : englishMark >= 50 && passingOtherCount >= 5
+                ? "PASS"
+                : "FAIL";
+    }
+
     function renderEditor() {
         const editable = reportSubjects.filter(subject => subject.editable);
         editor.innerHTML = "";
@@ -107,8 +130,9 @@
         const average = averageForSubjects(reportSubjects);
         setText("previewAverage", average === null ? "" : `${average.toFixed(1)}%`);
         setText("previewOverallGrade", average === null ? "" : gradeFor(average));
-        document.getElementById("status").value = average === null ? "" : average >= 50 ? "PASS" : "FAIL";
-        setText("previewStatus", average === null ? "" : average >= 50 ? "PASS" : "FAIL");
+        const examinationStatus = examinationForSubjects(reportSubjects);
+        document.getElementById("status").value = examinationStatus;
+        setText("previewStatus", examinationStatus);
 
         const tbody = document.getElementById("previewSubjects");
         if (!reportSubjects.length) {

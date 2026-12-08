@@ -61,6 +61,7 @@
         subjects: [],
         subjectSelectionInitialized: false,
         rowsBySubject: new Map(),
+        examinationResults: [],
         loading: false,
         error: "",
         requestId: 0,
@@ -414,7 +415,7 @@
             <option value="${escapeHtml(item.id)}" ${classAnalysis.subjectId === item.id ? "selected" : ""}>
                 ${escapeHtml(item.name)}
             </option>`).join("");
-        const { totalStudents, studentsWithResults, averageMark, passRate, hasResults } =
+        const { totalStudents, studentsWithResults, averageMark, passRate, passes, fails, pendingOutcomes, hasResults } =
             classAnalysisMetrics();
         const selectedClass = classAnalysis.classes.find(item => item.id === classAnalysis.classId);
         const selectedSubject = classAnalysis.subjects.find(item => item.id === classAnalysis.subjectId);
@@ -447,7 +448,10 @@
                 ${analysisStat("Total students", totalStudents)}
                 ${analysisStat("Students with results", studentsWithResults)}
                 ${analysisStat("Class average", averageMark === null ? "—" : `${averageMark.toFixed(1)}%`)}
-                ${analysisStat("Pass rate", passRate === null ? "—" : `${passRate.toFixed(1)}%`)}
+                ${analysisStat("Examination passes", passes)}
+                ${analysisStat("Examination fails", fails)}
+                ${analysisStat("Pending outcomes", pendingOutcomes)}
+                ${analysisStat("Examination pass rate", passRate === null ? "—" : `${passRate.toFixed(1)}%`)}
             </div>
             ${chartContent}
         </section>`;
@@ -485,15 +489,24 @@
         const results = classAnalysisResults();
         const averages = studentAverages(results);
         const markedStudents = averages.filter(item => item.average !== null);
+        const passes = classAnalysis.examinationResults.filter(item =>
+            item.status === "PASS"
+        ).length;
+        const fails = classAnalysis.examinationResults.filter(item =>
+            item.status === "FAIL"
+        ).length;
         return {
             totalStudents,
             studentsWithResults: markedStudents.length,
             averageMark: markedStudents.length
                 ? markedStudents.reduce((sum, item) => sum + item.average, 0) / markedStudents.length
                 : null,
-            passRate: markedStudents.length
-                ? markedStudents.filter(item => item.average >= 40).length * 100 / markedStudents.length
+            passRate: passes + fails
+                ? passes * 100 / (passes + fails)
                 : null,
+            passes,
+            fails,
+            pendingOutcomes: Math.max(0, totalStudents - passes - fails),
             hasResults: results.length > 0
         };
     }
@@ -563,8 +576,7 @@
                     .map(item => Number(item.mark));
                 return marks.length ? marks.reduce((sum, mark) => sum + mark, 0) / marks.length : 0;
             });
-        const passItems = averages.filter(item => item.average >= 40).length;
-        const failItems = averages.length - passItems;
+        const { passes: passItems, fails: failItems } = classAnalysisMetrics();
         const gradeCounts = { A: 0, B: 0, C: 0, D: 0, E: 0, F: 0 };
         results.forEach(item => {
             gradeCounts[item.grade] = (gradeCounts[item.grade] || 0) + 1;
@@ -632,15 +644,20 @@
                 classAnalysis.subjects = [];
                 classAnalysis.subjectId = "";
                 classAnalysis.rowsBySubject = new Map();
+                classAnalysis.examinationResults = [];
                 return;
             }
             const classPayload = await window.EaglesAuth.teacherClassResults({
                 termId: classAnalysis.termId,
-                classId: classAnalysis.classId
+                classId: classAnalysis.classId,
+                includeExaminationResults: "true"
             });
             if (requestId !== classAnalysis.requestId) return;
             classAnalysis.subjects = Array.isArray(classPayload?.subjects) ? classPayload.subjects : [];
             classAnalysis.classes = Array.isArray(classPayload?.classes) ? classPayload.classes : availableClasses;
+            classAnalysis.examinationResults = Array.isArray(classPayload?.examinationResults)
+                ? classPayload.examinationResults
+                : [];
             const selectedSubjectIsAvailable = classAnalysis.subjects.some(item =>
                 item.id === classAnalysis.subjectId
             );
@@ -776,6 +793,7 @@
             classAnalysis.subjectSelectionInitialized =
                 target.dataset.analysisFilter === "subjectId";
             classAnalysis.rowsBySubject = new Map();
+            classAnalysis.examinationResults = [];
             loadClassAnalysis();
             return;
         }

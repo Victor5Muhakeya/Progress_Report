@@ -144,6 +144,16 @@
             if (!response.ok) throw new Error(body?.error || "Reports could not be loaded.");
             return body;
         },
+        async downloadAdminReports(payload) {
+            const { response, body } = await request("/admin/reports/download", {
+                method: "POST",
+                body: JSON.stringify(payload)
+            });
+            if (!response.ok) {
+                throw new Error(body?.error || "Reports could not be downloaded.");
+            }
+            return response;
+        },
         async academicYears() {
             const { response, body } = await request("/admin/academic-years");
             if (!response.ok) {

@@ -35,6 +35,11 @@
             <div class="overview-card"><span class="overview-label">Class average</span><strong class="overview-value" id="classAverage">-</strong></div>
             <div class="overview-card"><span class="overview-label">Learning areas</span><strong class="overview-value" id="subjectCount">0</strong></div>
         </div>
+        <div class="overview" aria-label="Examination outcomes">
+            <div class="overview-card"><span class="overview-label">Examination passes</span><strong class="overview-value" id="examinationPassCount">—</strong></div>
+            <div class="overview-card"><span class="overview-label">Examination fails</span><strong class="overview-value" id="examinationFailCount">—</strong></div>
+            <div class="overview-card"><span class="overview-label">Pending outcomes</span><strong class="overview-value" id="examinationPendingCount">—</strong></div>
+        </div>
         <section aria-labelledby="gradeHeading">
             <h2 id="gradeHeading" class="overview-label grade-heading">Grade counts across recorded subject results</h2>
             <div class="grade-grid" id="gradeGrid"></div>
@@ -58,7 +63,7 @@
             <div class="table-heading"><h2 id="learnersHeading">Learner results</h2></div>
             <div class="table-wrap">
                 <table>
-                    <thead><tr><th>Learner</th><th>Admission no.</th><th>Results entered</th><th>Average</th><th>Overall grade</th></tr></thead>
+                    <thead><tr><th>Learner</th><th>Admission no.</th><th>Results entered</th><th>Average</th><th>Overall grade</th><th>Examination result</th></tr></thead>
                     <tbody id="learnerRows"></tbody>
                 </table>
             </div>

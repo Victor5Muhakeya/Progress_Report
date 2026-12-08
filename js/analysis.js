@@ -157,6 +157,9 @@
         document.getElementById("learnerCount").textContent = "0";
         document.getElementById("classAverage").textContent = "-";
         document.getElementById("subjectCount").textContent = "0";
+        document.getElementById("examinationPassCount").textContent = "—";
+        document.getElementById("examinationFailCount").textContent = "—";
+        document.getElementById("examinationPendingCount").textContent = "—";
         gradeGrid.replaceChildren();
         [document.getElementById("subjectChartWrap"), document.getElementById("gradeChartWrap")]
             .forEach(container => {
@@ -168,7 +171,7 @@
         const row = document.createElement("tr");
         const cell = document.createElement("td");
         cell.className = "empty-chart";
-        cell.colSpan = 5;
+        cell.colSpan = 6;
         cell.textContent = message;
         row.appendChild(cell);
         learnerRows.replaceChildren(row);
@@ -190,8 +193,20 @@
         return `No results for ${scope}, ${term} yet.`;
     }
 
-    function renderResults(resultRows) {
+    function renderExaminationStats(reportRows) {
+        const reports = Array.isArray(reportRows) ? reportRows : [];
+        const passes = reports.filter(report => report.examinationStatus === "PASS").length;
+        const fails = reports.filter(report => report.examinationStatus === "FAIL").length;
+        document.getElementById("examinationPassCount").textContent = String(passes);
+        document.getElementById("examinationFailCount").textContent = String(fails);
+        document.getElementById("examinationPendingCount").textContent =
+            String(Math.max(0, reports.length - passes - fails));
+    }
+
+    function renderResults(resultRows, reportRows) {
         const results = Array.isArray(resultRows) ? resultRows : [];
+        const reportsByStudent = new Map((Array.isArray(reportRows) ? reportRows : [])
+            .map(report => [`${report.studentId}:${report.classId}`, report]));
         if (!results.length) {
             clearResults(noResultsMessage());
             return;
@@ -211,8 +226,10 @@
             subjects.set(result.subjectId, subject);
 
             const learner = learners.get(result.studentId) || {
+                studentId: result.studentId,
                 name: result.studentName,
                 admissionNumber: result.admissionNumber,
+                classId: result.classId,
                 results: []
             };
             learner.results.push(Number(result.mark));
@@ -252,12 +269,14 @@
             .sort((first, second) => second.average - first.average || first.name.localeCompare(second.name))
             .forEach(learner => {
                 const row = document.createElement("tr");
+                const report = reportsByStudent.get(`${learner.studentId}:${learner.classId}`);
                 [
                     learner.name,
                     learner.admissionNumber,
                     String(learner.results.length),
                     `${learner.average.toFixed(1)}%`,
-                    gradeFor(learner.average)
+                    gradeFor(learner.average),
+                    report?.examinationStatus || "INCOMPLETE"
                 ].forEach(value => {
                     const cell = document.createElement("td");
                     cell.textContent = value;
@@ -284,11 +303,20 @@
             });
             if (currentRequestId !== requestId) return;
             if (!options) populateOptions(data);
+            const termId = termSelect.value || data.activeTermId;
+            const reportPayload = termId
+                ? await window.EaglesAuth.adminReports({
+                    termId,
+                    classId: filters.classId
+                })
+                : { reports: [] };
+            if (currentRequestId !== requestId) return;
             const results = Array.isArray(data?.results) ? data.results : [];
             renderResults(results.filter(result =>
                 (!filters.classId || result.classId === filters.classId) &&
                 (!filters.subjectId || result.subjectId === filters.subjectId)
-            ));
+            ), reportPayload.reports);
+            renderExaminationStats(reportPayload.reports);
         } catch (error) {
             if (currentRequestId !== requestId) return;
             console.error("PERF FILTER ERROR:", error?.stack, {

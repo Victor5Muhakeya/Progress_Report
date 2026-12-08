@@ -65,6 +65,8 @@
     let printPreviewShowGradeSummary = false;
     let performanceReportLookup = new Map();
     let reportLoading = false;
+    let reportDownloadLoading = false;
+    let reportDownloadCount = 0;
     let reportError = null;
     let reportRequest = 0;
     let toastTimer;
@@ -1127,6 +1129,14 @@
             };
             const classAverages = averages("classId", "className");
             const subjectAverages = averages("subjectId", "subjectName");
+            const examReports = [...performanceReportLookup.values()];
+            const passCount = examReports.filter(report =>
+                report.examinationStatus === "PASS"
+            ).length;
+            const failCount = examReports.filter(report =>
+                report.examinationStatus === "FAIL"
+            ).length;
+            const pendingCount = examReports.length - passCount - failCount;
             const learnerGroups = new Map();
             results.forEach(row => {
                 const learner = learnerGroups.get(row.studentId) || {
@@ -1160,6 +1170,7 @@
                         <td>${learner.marks.length}</td>
                         <td>${mean.toFixed(1)}%</td>
                         <td>${gradeFor(mean)}</td>
+                        <td>${esc(report?.examinationStatus || "INCOMPLETE")}</td>
                         <td><button class="button button-outline button-small" type="button"
                             data-performance-report="${esc(`${learner.studentId}:${learner.classId}`)}">View Report</button></td>
                     </tr>`;
@@ -1170,6 +1181,9 @@
                     ${statCard("Learners represented", learnerGroups.size, "With at least one saved result", "♧")}
                     ${statCard("Classes represented", classAverages.length, "In the current filters", "▤")}
                     ${statCard("Subjects represented", subjectAverages.length, "In the current filters", "▧")}
+                    ${statCard("Exam passes", passCount, "Completed reports", "✓")}
+                    ${statCard("Exam fails", failCount, "Completed reports", "×")}
+                    ${statCard("Pending outcomes", pendingCount, "Incomplete reports or missing English", "…")}
                 </section>
                 <div class="dashboard-grid">
                     ${panel("Average by class", "Saved results matching these filters", svgBars(classAverages, { label: "Average by class" }))}
@@ -1179,7 +1193,7 @@
                     ${panel("Average by subject", "Saved results matching these filters", svgBars(subjectAverages, { label: "Average by subject" }))}
                 </div>
                 <section class="panel"><div class="panel-heading"><div><h2>Learner results</h2><p>Only saved results matching the selected class, subject, and period are shown.</p></div></div>
-                    <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Position</th><th>Learner</th><th>Admission no.</th><th>Class</th><th>Results</th><th>Average</th><th>Grade</th><th>Report</th></tr></thead><tbody>${tableRows}</tbody></table></div></div>
+                    <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Position</th><th>Learner</th><th>Admission no.</th><th>Class</th><th>Results</th><th>Average</th><th>Grade</th><th>Exam result</th><th>Report</th></tr></thead><tbody>${tableRows}</tbody></table></div></div>
                 </section>`;
         };
         const reportTermId = () => {
@@ -1298,11 +1312,15 @@
                 <td>${report.averageMark === null ? "—" : `${report.averageMark.toFixed(2)}%`}</td>
                 <td>${esc(report.overallGrade || "—")}</td>
                 <td>${esc(report.overallPosition ?? "—")}</td>
+                <td>${esc(report.examinationStatus || "INCOMPLETE")}</td>
                 <td>${statusPill(report.isComplete ? "Complete" : "Incomplete",
             report.isComplete ? "complete" : "in-progress")}</td>
                 <td><button class="button button-outline button-small" type="button"
                     data-report-print-key="${esc(`${report.studentId}:${report.classId}`)}"
                     ${reportLoading ? "disabled" : ""}>Print</button></td>
+                <td><button class="button button-outline button-small" type="button"
+                    data-report-download-key="${esc(`${report.studentId}:${report.classId}`)}"
+                    ${reportLoading || reportDownloadLoading ? "disabled" : ""}>Download</button></td>
             </tr>`).join("");
         const reportCard = selected ? `
             <section class="admin-report-preview">
@@ -1314,6 +1332,11 @@
                         data-report-print-key="${esc(`${selected.studentId}:${selected.classId}`)}"
                         ${reportLoading ? "disabled" : ""}>
                         Print
+                    </button>
+                    <button class="button button-primary" type="button"
+                        data-report-download-key="${esc(`${selected.studentId}:${selected.classId}`)}"
+                        ${reportLoading || reportDownloadLoading ? "disabled" : ""}>
+                        Download PDF
                     </button>
                 </div>
                 ${renderAdminReportCard(selected)}
@@ -1338,6 +1361,7 @@
                 <p data-print-selection-count>${reports.filter(report =>
                     reportSelectedKeys.has(`${report.studentId}:${report.classId}`)
                 ).length} reports selected for printing</p>
+                ${reportDownloadLoading ? `<p class="report-download-progress" role="status" aria-live="polite">Generating ${reportDownloadCount} report PDF${reportDownloadCount === 1 ? "" : "s"}…</p>` : ""}
                 <div>
                     <button class="button button-outline" type="button" data-print-all
                         ${!reportFilters.classId || !reports.length || reportLoading ? "disabled" : ""}>
@@ -1347,12 +1371,20 @@
                         ${!reports.some(report => reportSelectedKeys.has(`${report.studentId}:${report.classId}`)) || reportLoading ? "disabled" : ""}>
                         Print Selected
                     </button>
+                    <button class="button button-outline" type="button" data-download-all
+                        ${!reportFilters.classId || !reports.some(report => report.isComplete) || reportLoading || reportDownloadLoading ? "disabled" : ""}>
+                        Download All Complete
+                    </button>
+                    <button class="button button-primary" type="button" data-download-selected
+                        ${!reports.some(report => report.isComplete && reportSelectedKeys.has(`${report.studentId}:${report.classId}`)) || reportLoading || reportDownloadLoading ? "disabled" : ""}>
+                        Download Selected Complete
+                    </button>
                 </div>
             </section>
             <section class="panel report-list-panel">
                 <div class="panel-heading"><div><h2>Student reports</h2><p>${reports.length} reports in the current filters. Incomplete reports remain visible.</p></div></div>
                 ${reports.length ? `<div class="table-scroll"><table class="admin-reports-list">
-                    <thead><tr><th><span class="visually-hidden">Select</span></th><th>Student</th><th>Class / Stream</th><th>Subjects Filled</th><th>Average</th><th>Overall Grade</th><th>Overall Position</th><th>Status</th><th>Print</th></tr></thead>
+                    <thead><tr><th><span class="visually-hidden">Select</span></th><th>Student</th><th>Class / Stream</th><th>Subjects Filled</th><th>Average</th><th>Overall Grade</th><th>Overall Position</th><th>Exam Result</th><th>Report Status</th><th>Print</th><th>Download</th></tr></thead>
                     <tbody>${reportRows}</tbody>
                 </table></div>` : `<div class="empty-state"><strong>No student reports</strong>No students match this term and filter selection.</div>`}
             </section>
@@ -1416,6 +1448,11 @@
                 D: ${gradeCounts.D} | F: ${gradeCounts.F} |
                 Filled: ${markedSubjects.length} of ${report.expectedSubjectCount} subjects
             </p>` : "";
+        const bestFiveText = report.bestFiveSubjects.length
+            ? report.bestFiveSubjects.map(subject =>
+                `${subject.subjectName} (${subject.mark}%)`
+            ).join(", ")
+            : "No non-English marks submitted";
         const subjectRows = report.subjects.map(subject => {
             const missing = !isMarked(subject);
             return `<tr>
@@ -1456,13 +1493,17 @@
                 <thead><tr><th>Learning Area</th><th>Position in Class</th><th>Mark</th><th>Grade</th><th>Teacher's Remark</th></tr></thead>
                 <tbody>${subjectRows}</tbody>
             </table>
+            <section class="admin-examination-result">
+                <div><strong>English (compulsory)</strong><span>${report.englishMark === null ? "Not submitted" : `${report.englishMark}%`}</span></div>
+                <div><strong>Selected best five non-English subjects</strong><span>${esc(bestFiveText)}</span></div>
+            </section>
             <div class="admin-report-summary report-summary-row">
                 <div><strong>Average Mark</strong><span>${report.averageMark === null ? "-" : `${report.averageMark.toFixed(2)}%`}</span>
                     ${incomplete ? `<small>Based on ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects - Not Final</small>` : ""}
                 </div>
                 <div><strong>Overall Grade</strong><span>${esc(report.overallGrade || "-")}</span></div>
                 <div><strong>Overall Position</strong><span>${esc(report.overallPosition ?? "-")}</span></div>
-                <div><strong>Status</strong><span>${report.averageMark !== null && report.averageMark >= 50 ? "PASS" : "FAIL"}${incomplete ? "*" : ""}</span></div>
+                <div><strong>Examination Result</strong><span>${esc(report.examinationStatus || "INCOMPLETE")}</span></div>
             </div>
             ${incomplete ? `<p class="admin-report-provisional-note">* Provisional - Based on ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects</p>` : ""}
             <div class="admin-report-footer-grid report-footer-row">
@@ -1527,6 +1568,78 @@
         printPreviewReports = reports;
         printPreviewShowGradeSummary = showGradeSummary;
         renderAdminPrintPreview();
+    }
+
+    async function downloadReports(reports, bulk) {
+        const eligible = bulk ? reports.filter(report => report.isComplete) : reports;
+        const uniqueReports = [...new Map(eligible.map(report => [
+            `${report.studentId}:${report.classId}`,
+            report
+        ])).values()];
+        if (!uniqueReports.length) {
+            showToast("No complete reports are eligible for download.");
+            return;
+        }
+        reportDownloadCount = uniqueReports.length;
+        reportDownloadLoading = true;
+        if (activeView === "completion") renderCompletion();
+        try {
+            const response = await window.EaglesAuth.downloadAdminReports({
+                termId: uniqueReports[0].termId,
+                bulk,
+                reports: uniqueReports.map(report => ({
+                    studentId: report.studentId,
+                    classId: report.classId
+                }))
+            });
+            let blob;
+            if (bulk && response.body?.getReader) {
+                const reader = response.body.getReader();
+                const chunks = [];
+                let receivedBytes = 0;
+                let complete = false;
+                while (!complete) {
+                    const chunk = await reader.read();
+                    complete = chunk.done;
+                    if (!complete) {
+                        chunks.push(chunk.value);
+                        receivedBytes += chunk.value.byteLength;
+                        const progress = content.querySelector(".report-download-progress");
+                        if (progress) {
+                            progress.textContent =
+                                `Generating ${reportDownloadCount} report PDFs · ${Math.ceil(receivedBytes / 1024)} KB received…`;
+                        }
+                    }
+                }
+                blob = new Blob(chunks, {
+                    type: response.headers.get("content-type") || "application/zip"
+                });
+            } else {
+                blob = await response.blob();
+            }
+            const disposition = response.headers.get("content-disposition") || "";
+            const filenameMatch = disposition.match(/filename="([^"]+)"/i);
+            const filename = filenameMatch?.[1] ||
+                (bulk ? "Student_Progress_Reports.zip" : "Student_Report.pdf");
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = filename;
+            link.hidden = true;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast(bulk
+                ? `${uniqueReports.length} complete reports downloaded in a ZIP file.`
+                : "Student report PDF downloaded.");
+        } catch (error) {
+            showToast(error.message || "Reports could not be downloaded.");
+        } finally {
+            reportDownloadLoading = false;
+            reportDownloadCount = 0;
+            if (activeView === "completion") renderCompletion();
+        }
     }
 
     function renderAudit() {
@@ -1646,6 +1759,24 @@
             openReportPrintPreview((reportData?.reports || []).filter(report =>
                 reportSelectedKeys.has(`${report.studentId}:${report.classId}`)
             ));
+            return;
+        }
+        if (event.target.closest("[data-download-all]")) {
+            downloadReports(reportData?.reports || [], true);
+            return;
+        }
+        if (event.target.closest("[data-download-selected]")) {
+            downloadReports((reportData?.reports || []).filter(report =>
+                reportSelectedKeys.has(`${report.studentId}:${report.classId}`)
+            ), true);
+            return;
+        }
+        const downloadOne = event.target.closest("[data-report-download-key]");
+        if (downloadOne) {
+            const report = (reportData?.reports || []).find(item =>
+                `${item.studentId}:${item.classId}` === downloadOne.dataset.reportDownloadKey
+            );
+            if (report) downloadReports([report], false);
             return;
         }
         const printOne = event.target.closest("[data-report-print-key]");
