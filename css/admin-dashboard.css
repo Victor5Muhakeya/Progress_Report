@@ -235,6 +235,13 @@ tbody tr:hover { background: #fbfcf9; }
 .admin-report-subjects thead th { background-color: var(--green-dark); color: #fff; font-weight: 700; }
 .admin-report-subjects tbody tr:nth-child(odd) { background-color: #fff; }
 .admin-report-subjects tbody tr:nth-child(even) { background-color: #f1f3f5; }
+.admin-examination-result { display: grid; grid-template-columns: minmax(150px, 1fr) 2fr; gap: 8px; margin-top: 10px; padding: 9px; border: 1px solid #d5ddd5; background: #f7f9f6; }
+.admin-examination-result div { display: grid; gap: 4px; }
+.admin-examination-result strong { color: #5c6a60; font-size: 9px; text-transform: uppercase; }
+.admin-examination-result span { font-size: 10px; font-weight: 700; }
+.report-download-progress { display: flex; align-items: center; gap: 8px; color: var(--green-dark); font-size: 12px; font-weight: 700; }
+.report-download-progress::before { width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; content: ""; animation: report-download-spin .7s linear infinite; }
+@keyframes report-download-spin { to { transform: rotate(360deg); } }
 .admin-report-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0 0; padding: 0; border: 0; background: transparent; }
 .admin-report-summary > div { min-height: 72px; align-content: center; justify-items: center; padding: 8px; border: 1px solid #555; background-color: #fff; color: #1a1a1a; text-align: center; }
 .admin-report-summary strong { color: var(--green-dark); font-weight: 700; }
@@ -265,6 +272,7 @@ body.admin-print-preview-open > .dialog { display: none !important; }
 @media screen and (max-width: 540px) {
     .admin-report-card { min-height: 0; padding: 18px; }
     .admin-report-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .admin-examination-result { grid-template-columns: 1fr; }
     .admin-report-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
     .admin-report-summary > div { padding: 5px 3px; }
     .admin-report-summary strong, .admin-report-summary span { font-size: 9px; }

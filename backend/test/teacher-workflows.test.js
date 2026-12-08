@@ -1354,6 +1354,25 @@ test("teacher result entry links global subject assignments to enrolled classes 
                         });
                         return { rows: [] };
                     }
+                    if (query.startsWith("WITH enrolled AS") &&
+                        query.includes('SELECT expected.student_id AS "studentId"')) {
+                        return { rows: [
+                            { studentId: students[0].studentId, subjectId: "english", subjectName: "English", mark: 50 },
+                            ...[50, 60, 70, 80, 90].map((mark, index) => ({
+                                studentId: students[0].studentId,
+                                subjectId: `pass-${index}`,
+                                subjectName: `Pass Subject ${index}`,
+                                mark
+                            })),
+                            { studentId: students[1].studentId, subjectId: "english", subjectName: "English", mark: 49 },
+                            ...[50, 60, 70, 80, 90, 55, 65].map((mark, index) => ({
+                                studentId: students[1].studentId,
+                                subjectId: `fail-${index}`,
+                                subjectName: `Fail Subject ${index}`,
+                                mark
+                            }))
+                        ] };
+                    }
                     if (query.startsWith("WITH enrolled AS")) return { rows: [] };
                     if (query.startsWith('SELECT student_id AS "studentId"')) {
                         return {
@@ -1403,6 +1422,14 @@ test("teacher result entry links global subject assignments to enrolled classes 
         );
         assert.equal(entry.status, 200);
         assert.equal((await entry.json()).students.length, 2);
+
+        const analysis = await fetch(
+            `${baseUrl}/api/teacher/result-entry?termId=${termId}&classId=${classId}&includeExaminationResults=true`,
+            { headers: { Cookie: headers.Cookie } }
+        );
+        assert.equal(analysis.status, 200);
+        const analysisBody = await analysis.json();
+        assert.deepEqual(analysisBody.examinationResults.map(item => item.status), ["PASS", "FAIL"]);
 
         const save = async (secondMark, secondRemark = "") => fetch(`${baseUrl}/api/teacher/results`, {
             method: "PUT",
@@ -1475,6 +1502,7 @@ test("teacher result entry links global subject assignments to enrolled classes 
 
 test("admin reports filter by class and build complete and incomplete report cards", async () => {
     const rawAdminToken = "reports-admin-session-token";
+    const csrfToken = "reports-admin-csrf-token";
     const yearId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const termId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const activeYearId = "99999999-9999-4999-8999-999999999999";
@@ -1573,7 +1601,7 @@ test("admin reports filter by class and build complete and incomplete report car
                     expires_at: new Date(Date.now() + 60_000),
                     last_used_at: new Date(Date.now() - 1000),
                     revoked_at: null,
-                    csrf_token_hash: "0".repeat(64),
+                    csrf_token_hash: hashOpaqueToken(csrfToken),
                     user_id: "reports-admin-id",
                     email: "admin@example.test",
                     display_name: "Test Admin",
@@ -1655,7 +1683,9 @@ test("admin reports filter by class and build complete and incomplete report car
         assert.equal(body.reports[0].averageMark, 85);
         assert.equal(body.reports[0].overallGrade, "A");
         assert.equal(body.reports[0].overallPosition, 2);
-        assert.equal(body.reports[0].status, "PASS");
+        assert.equal(body.reports[0].status, "FAIL");
+        assert.equal(body.reports[0].examinationStatus, "FAIL");
+        assert.equal(body.reports[0].bestFiveSubjects.length, 1);
         assert.equal(body.reports[0].isComplete, true);
         assert.equal(body.reports[0].subjects[0].remark, "Very Good");
 
@@ -1669,6 +1699,46 @@ test("admin reports filter by class and build complete and incomplete report car
         assert.equal(filtered.reports[0].studentName, "Chen Banda");
         assert.equal(filtered.reports[0].isComplete, false);
         assert.equal(filtered.reports[0].markedSubjectCount, 1);
+        assert.equal(filtered.reports[0].examinationStatus, null);
+
+        const downloadHeaders = {
+            Origin: "http://localhost:5501",
+            Cookie: `eagles_session=${rawAdminToken}`,
+            "X-CSRF-Token": csrfToken,
+            "Content-Type": "application/json"
+        };
+        const individualDownload = await fetch(`${baseUrl}/api/admin/reports/download`, {
+            method: "POST",
+            headers: downloadHeaders,
+            body: JSON.stringify({
+                termId,
+                bulk: false,
+                reports: [{ studentId: reportRows[0].studentId, classId: classA }]
+            })
+        });
+        assert.equal(individualDownload.status, 200);
+        assert.match(individualDownload.headers.get("content-type"), /application\/pdf/);
+        assert.match(individualDownload.headers.get("content-disposition"), /Amina_Kato_STU_001_Form2A/);
+        assert.equal(Buffer.from(await individualDownload.arrayBuffer()).subarray(0, 5).toString(), "%PDF-");
+
+        const bulkDownload = await fetch(`${baseUrl}/api/admin/reports/download`, {
+            method: "POST",
+            headers: downloadHeaders,
+            body: JSON.stringify({
+                termId,
+                bulk: true,
+                reports: [
+                    { studentId: reportRows[0].studentId, classId: classA },
+                    { studentId: reportRows[4].studentId, classId: classB }
+                ]
+            })
+        });
+        assert.equal(bulkDownload.status, 200);
+        assert.match(bulkDownload.headers.get("content-type"), /application\/zip/);
+        const zip = Buffer.from(await bulkDownload.arrayBuffer());
+        assert.equal(zip.subarray(0, 2).toString(), "PK");
+        assert.equal(zip.includes(Buffer.from("Amina_Kato_STU_001_Form2A")), true);
+        assert.equal(zip.includes(Buffer.from("Chen_Banda")), false);
     });
 });
 
