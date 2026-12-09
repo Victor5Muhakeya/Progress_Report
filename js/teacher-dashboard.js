@@ -47,7 +47,9 @@
         subjects: [],
         subjectId: "",
         students: [],
+        classTeacherRemarks: null,
         editingStudentIds: new Set(),
+        savingRemarkStudentIds: new Set(),
         loading: false,
         saving: false,
         error: ""
@@ -228,6 +230,34 @@
         );
         const canSave = hasUnsaved && resultEntry.period?.isOpen &&
             resultEntry.classId && resultEntry.subjectId && resultEntry.students.length > 0;
+        const classTeacherRemarkPanel = resultEntry.classTeacherRemarks?.canEdit
+            ? `<section class="panel class-teacher-remarks" aria-labelledby="classTeacherRemarksTitle">
+                <div class="panel-heading"><div><h2 id="classTeacherRemarksTitle">Class teacher remarks</h2>
+                    <p>These comments appear on each student's progress report.</p></div></div>
+                <div class="class-teacher-remark-list">
+                    ${resultEntry.classTeacherRemarks.students.map(student => `
+                        <article class="class-teacher-remark-row"
+                            data-class-teacher-remark-row="${escapeHtml(student.id)}">
+                            <div><strong>${escapeHtml(student.fullName)}</strong>
+                                <span>${escapeHtml(student.admissionNumber)}</span></div>
+                            <label class="sr-only" for="classTeacherRemark-${escapeHtml(student.id)}">
+                                Class teacher remark for ${escapeHtml(student.fullName)}
+                            </label>
+                            <textarea class="form-control" id="classTeacherRemark-${escapeHtml(student.id)}"
+                                data-class-teacher-remark maxlength="2000"
+                                ${resultEntry.savingRemarkStudentIds.has(student.id) ? "disabled" : ""}>${escapeHtml(student.remark)}</textarea>
+                            <div class="class-teacher-remark-actions">
+                                <span data-class-teacher-remark-status role="status"></span>
+                                <button class="button button-primary" type="button"
+                                    data-save-class-teacher-remark="${escapeHtml(student.id)}"
+                                    ${resultEntry.savingRemarkStudentIds.has(student.id) ? "disabled" : ""}>
+                                    ${resultEntry.savingRemarkStudentIds.has(student.id) ? "Saving…" : "Save remark"}
+                                </button>
+                            </div>
+                        </article>`).join("") || `<p class="form-help">No students are enrolled in this class for the selected year and term.</p>`}
+                </div>
+            </section>`
+            : "";
         return `${heading("My Results", "Enter marks for every student in a class and subject assigned to you.")}
             <section class="panel results-entry-panel">
                 <div class="results-entry-filters">
@@ -266,7 +296,8 @@
                         ${resultEntry.saving ? "Saving…" : "Save class results"}
                     </button>
                 </div>` : ""}` : `<p class="form-help">Choose a term, class, and one of your assigned subjects to load the class list.</p>`}
-            </section>`;
+            </section>
+            ${classTeacherRemarkPanel}`;
     }
 
     async function loadResultEntry(filters = {}) {
@@ -275,6 +306,7 @@
         resultEntry.error = "";
         resultEntry.classId = filters.classId || "";
         resultEntry.subjectId = filters.subjectId || "";
+        resultEntry.classTeacherRemarks = null;
         if (activeView === "results") content.innerHTML = renderResults();
         try {
             const payload = await window.EaglesAuth.teacherResultEntry(filters);
@@ -284,6 +316,7 @@
             resultEntry.classes = Array.isArray(payload?.classes) ? payload.classes : [];
             resultEntry.subjects = Array.isArray(payload?.subjects) ? payload.subjects : [];
             resultEntry.students = Array.isArray(payload?.students) ? payload.students : [];
+            resultEntry.classTeacherRemarks = payload.classTeacherRemarks || null;
         } catch (error) {
             if (requestId !== resultEntryRequest) return;
             resultEntry.error = error.message || "Results could not be loaded.";
@@ -399,6 +432,46 @@
             resultEntry.saving = false;
             if (activeView === "results") content.innerHTML = renderResults();
             updateResultPreviews();
+        }
+    }
+
+    async function saveClassTeacherRemark(button) {
+        const studentId = button.dataset.saveClassTeacherRemark;
+        const row = button.closest("[data-class-teacher-remark-row]");
+        const textarea = row?.querySelector("[data-class-teacher-remark]");
+        const status = row?.querySelector("[data-class-teacher-remark-status]");
+        if (!studentId || !textarea || !status ||
+            resultEntry.savingRemarkStudentIds.has(studentId)) return;
+
+        resultEntry.savingRemarkStudentIds.add(studentId);
+        textarea.disabled = true;
+        button.disabled = true;
+        button.textContent = "Saving…";
+        status.textContent = "";
+        status.className = "";
+        const remark = textarea.value.trim();
+        try {
+            await window.EaglesAuth.saveTeacherClassTeacherRemark({
+                studentId,
+                classId: resultEntry.classId,
+                termId: resultEntry.period.termId,
+                remark
+            });
+            const student = resultEntry.classTeacherRemarks?.students.find(item =>
+                item.id === studentId
+            );
+            if (student) student.remark = remark;
+            status.textContent = "Saved";
+            status.className = "form-success";
+            showTeacherToast("Class teacher remark saved.");
+        } catch (error) {
+            status.textContent = error.message || "Remark could not be saved.";
+            status.className = "form-error";
+        } finally {
+            resultEntry.savingRemarkStudentIds.delete(studentId);
+            textarea.disabled = false;
+            button.disabled = false;
+            button.textContent = "Save remark";
         }
     }
 
@@ -823,6 +896,12 @@
         }
     });
     content.addEventListener("click", async event => {
+        const saveClassTeacherRemarkButton =
+            event.target.closest("[data-save-class-teacher-remark]");
+        if (saveClassTeacherRemarkButton) {
+            await saveClassTeacherRemark(saveClassTeacherRemarkButton);
+            return;
+        }
         const editResult = event.target.closest("[data-result-edit]");
         if (editResult) {
             resultEntry.editingStudentIds.add(editResult.dataset.resultEdit);

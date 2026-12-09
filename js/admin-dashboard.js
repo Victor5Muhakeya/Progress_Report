@@ -69,6 +69,8 @@
     let reportDownloadCount = 0;
     let reportError = null;
     let reportRequest = 0;
+    let classTeacherAssignmentSaving = false;
+    let principalRemarkSaving = false;
     let toastTimer;
     let editing = null;
 
@@ -1358,6 +1360,20 @@
             <option value="${esc(subject.id)}" ${reportFilters.subjectId === subject.id ? "selected" : ""}>
                 ${esc(subject.name)}
             </option>`).join("");
+        const classTeacherOptions = (reportData?.classTeachers || []).map(teacher => `
+            <option value="${esc(teacher.teacherProfileId)}"
+                ${selected?.classTeacherId === teacher.teacherProfileId ? "selected" : ""}>
+                ${esc(teacher.teacherName)}
+            </option>`).join("");
+        const selectedTeacherIsAvailable = (reportData?.classTeachers || []).some(teacher =>
+            teacher.teacherProfileId === selected?.classTeacherId
+        );
+        const unavailableClassTeacherOption = selected?.classTeacherId &&
+            !selectedTeacherIsAvailable
+            ? `<option value="${esc(selected.classTeacherId)}" selected disabled>
+                ${esc(selected.classTeacherName || "Unavailable class teacher")}
+            </option>`
+            : "";
         const reportRows = reports.map(report => `
             <tr>
                 <td><input type="checkbox" aria-label="Select ${esc(report.studentName)} for printing"
@@ -1400,6 +1416,30 @@
                     </button>
                 </div>
                 ${renderAdminReportCard(selected)}
+                <section class="admin-report-management no-print" aria-label="Report remarks and class teacher">
+                    <div class="admin-report-management-assignment">
+                        <label for="reportClassTeacher">Class teacher for ${esc(selected.className)},
+                            ${esc(selected.academicYear)} · ${esc(selected.termName)}
+                            <select class="filter-select" id="reportClassTeacher" data-class-teacher-select
+                                ${classTeacherAssignmentSaving ? "disabled" : ""}>
+                                <option value="">Unassigned</option>${unavailableClassTeacherOption}${classTeacherOptions}
+                            </select>
+                        </label>
+                        <button class="button button-outline" type="button" data-save-class-teacher-assignment
+                            ${classTeacherAssignmentSaving || reportLoading ? "disabled" : ""}>
+                            ${classTeacherAssignmentSaving ? "Saving…" : "Save class teacher"}
+                        </button>
+                    </div>
+                    <label class="admin-report-principal-editor">
+                        Principal's remarks for ${esc(selected.studentName)}
+                        <textarea class="form-control" data-principal-remark maxlength="2000"
+                            ${principalRemarkSaving ? "disabled" : ""}>${esc(selected.principalRemark || "")}</textarea>
+                    </label>
+                    <button class="button button-primary" type="button" data-save-principal-remark
+                        ${principalRemarkSaving || reportLoading ? "disabled" : ""}>
+                        ${principalRemarkSaving ? "Saving…" : "Save Principal remark"}
+                    </button>
+                </section>
             </section>` : `<section class="panel report-empty">Select a student to open their report card.</section>`;
         content.innerHTML = `${heading("completion")}
             <section class="panel report-filters">
@@ -1490,6 +1530,7 @@
         const issuedDate = new Date().toLocaleDateString(undefined, {
             day: "numeric", month: "short", year: "numeric"
         });
+        const criteria = report.gradingCriteria || reportData?.gradingCriteria || [];
         const isMarked = subject =>
             subject.mark !== null && subject.mark !== undefined && subject.mark !== "";
         const markedSubjects = report.subjects.filter(isMarked);
@@ -1508,11 +1549,6 @@
                 D: ${gradeCounts.D} | F: ${gradeCounts.F} |
                 Filled: ${markedSubjects.length} of ${report.expectedSubjectCount} subjects
             </p>` : "";
-        const bestFiveText = report.bestFiveSubjects.length
-            ? report.bestFiveSubjects.map(subject =>
-                `${subject.subjectName} (${subject.mark}%)`
-            ).join(", ")
-            : "No non-English marks submitted";
         const subjectRows = report.subjects.map(subject => {
             const missing = !isMarked(subject);
             return `<tr>
@@ -1524,7 +1560,12 @@
             </tr>`;
         }).join("");
         const missingNames = missingSubjects.map(subject => esc(subject.subjectName)).join(", ");
-        return `<article class="admin-report-card${incomplete ? " is-incomplete" : ""}">
+        const criteriaRows = criteria.map(item => `
+            <tr><td class="admin-report-criteria-grade">${esc(item.grade)}<small>${esc(item.range)}</small></td>
+                <td class="admin-report-criteria-comment"><strong>${esc(item.comment)}</strong>
+                    <span>${esc(item.description)}</span></td></tr>`).join("");
+        return `<div class="admin-report-document">
+            <article class="admin-report-card${incomplete ? " is-incomplete" : ""}">
             ${incomplete ? `<div class="admin-report-watermark" aria-hidden="true">INCOMPLETE - DRAFT</div>
                 <p class="admin-report-incomplete-banner">INCOMPLETE REPORT - ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects filled - Missing: ${missingNames || "-"}</p>` : ""}
             <header class="admin-report-heading">
@@ -1553,10 +1594,7 @@
                 <thead><tr><th>Learning Area</th><th>Position in Class</th><th>Mark</th><th>Grade</th><th>Teacher's Remark</th></tr></thead>
                 <tbody>${subjectRows}</tbody>
             </table>
-            <section class="admin-examination-result">
-                <div><strong>English (compulsory)</strong><span>${report.englishMark === null ? "Not submitted" : `${report.englishMark}%`}</span></div>
-                <div><strong>Selected best five non-English subjects</strong><span>${esc(bestFiveText)}</span></div>
-            </section>
+            <h3 class="admin-report-section-title">Overall performance</h3>
             <div class="admin-report-summary report-summary-row">
                 <div><strong>Average Mark</strong><span>${report.averageMark === null ? "-" : `${report.averageMark.toFixed(2)}%`}</span>
                     ${incomplete ? `<small>Based on ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects - Not Final</small>` : ""}
@@ -1566,28 +1604,35 @@
                 <div><strong>Examination Result</strong><span>${esc(report.examinationStatus || "INCOMPLETE")}</span></div>
             </div>
             ${incomplete ? `<p class="admin-report-provisional-note">* Provisional - Based on ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects</p>` : ""}
-            <div class="admin-report-footer-grid report-footer-row">
-                <div class="admin-report-grading">
-                    <strong>Grading Scale</strong>
-                    <table class="admin-report-table">
-                        <thead><tr><th>Grade</th><th>Mark</th><th>Remark</th></tr></thead>
-                        <tbody>
-                            <tr><td>A</td><td>85-100</td><td>Excellent</td></tr>
-                            <tr><td>B</td><td>75-84</td><td>Very Good</td></tr>
-                            <tr><td>C</td><td>65-74</td><td>Good</td></tr>
-                            <tr><td>D</td><td>50-64</td><td>Average</td></tr>
-                            <tr><td>F</td><td>0-49</td><td>F</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-                <div class="admin-report-stamp"><strong>OFFICIAL STAMP</strong></div>
-            </div>
-            <footer class="admin-report-signatures">
-                <span>Class Teacher: __________________</span>
-                <span>Headteacher: __________________</span>
-                <span>Date: __________________</span>
-            </footer>
-        </article>`;
+            <div class="admin-report-stamp"><strong>OFFICIAL STAMP</strong></div>
+            </article>
+            <article class="admin-report-second-page">
+                <header class="admin-report-heading">
+                    <img src="asserts/images/images.jpg" alt="" class="admin-report-logo">
+                    <div><h2>Eagles Rising High School</h2><p>Soaring Towards Excellence</p></div>
+                </header>
+                <h3 class="admin-report-title">GRADING CRITERIA</h3>
+                <p class="admin-report-page-identification">
+                    <span><strong>Student</strong> ${esc(report.studentName)}</span>
+                    <span><strong>Class</strong> ${esc(report.className)}${report.stream ? ` · ${esc(report.stream)}` : ""}</span>
+                    <span><strong>Academic year</strong> ${esc(report.academicYear)}</span>
+                    <span><strong>Term</strong> ${esc(report.termName)}</span>
+                    <span><strong>Print date</strong> ${esc(issuedDate)}</span>
+                </p>
+                <table class="admin-report-table admin-report-criteria-table">
+                    <thead><tr><th>GRADE</th><th>COMMENT</th></tr></thead>
+                    <tbody>${criteriaRows}</tbody>
+                </table>
+                <section class="admin-report-remarks-box">
+                    <h3>Class Teacher's Remarks</h3>
+                    <p>${esc(report.classTeacherRemark || "No remark recorded.")}</p>
+                </section>
+                <section class="admin-report-remarks-box">
+                    <h3>Principal's Remarks</h3>
+                    <p>${esc(report.principalRemark || "No remark recorded.")}</p>
+                </section>
+            </article>
+        </div>`;
     }
 
     function renderAdminPrintPreview() {
@@ -1805,7 +1850,59 @@
         }
     });
 
-    content.addEventListener("click", event => {
+    content.addEventListener("click", async event => {
+        const saveClassTeacherButton =
+            event.target.closest("[data-save-class-teacher-assignment]");
+        if (saveClassTeacherButton) {
+            const report = (reportData?.reports || []).find(item =>
+                `${item.studentId}:${item.classId}` === reportSelectedKey
+            );
+            const teacherSelect = content.querySelector("[data-class-teacher-select]");
+            if (!report || !teacherSelect) return;
+            classTeacherAssignmentSaving = true;
+            renderCompletion();
+            try {
+                await window.EaglesAuth.assignClassTeacher({
+                    classId: report.classId,
+                    termId: report.termId,
+                    teacherProfileId: teacherSelect.value || null
+                });
+                classTeacherAssignmentSaving = false;
+                await loadAdminReports();
+                showToast("Class teacher assignment saved.");
+            } catch (error) {
+                classTeacherAssignmentSaving = false;
+                renderCompletion();
+                showToast(error.message || "Class teacher assignment could not be saved.");
+            }
+            return;
+        }
+        if (event.target.closest("[data-save-principal-remark]")) {
+            const report = (reportData?.reports || []).find(item =>
+                `${item.studentId}:${item.classId}` === reportSelectedKey
+            );
+            const textarea = content.querySelector("[data-principal-remark]");
+            if (!report || !textarea) return;
+            const remark = textarea.value.trim();
+            principalRemarkSaving = true;
+            renderCompletion();
+            try {
+                await window.EaglesAuth.savePrincipalRemark({
+                    studentId: report.studentId,
+                    classId: report.classId,
+                    termId: report.termId,
+                    remark
+                });
+                principalRemarkSaving = false;
+                await loadAdminReports();
+                showToast("Principal remark saved.");
+            } catch (error) {
+                principalRemarkSaving = false;
+                renderCompletion();
+                showToast(error.message || "Principal remark could not be saved.");
+            }
+            return;
+        }
         const performanceReportButton = event.target.closest("[data-performance-report]");
         if (performanceReportButton) {
             const report = performanceReportLookup.get(performanceReportButton.dataset.performanceReport);

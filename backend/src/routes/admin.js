@@ -10,6 +10,11 @@ import { createSupabaseAuthClient } from "../auth/supabase-auth.js";
 import { withRequestContext } from "../db/request-context.js";
 import { gradeForMark, remarkForMark } from "../reporting/grades.js";
 import { examinationResultForSubjects } from "../reporting/examination.js";
+import { gradingCriteria } from "../reporting/grading-criteria.js";
+import {
+    appendClassTeacherAssignment,
+    appendStudentReportRemark
+} from "../reporting/report-remarks.js";
 import { selectReportsForDownload } from "../reporting/downloads.js";
 import {
     appendReportPdfsToArchive,
@@ -95,6 +100,19 @@ const reportDownloadSchema = z.object({
         )).size === reports.length, {
             message: "Each student report can be selected only once."
         })
+}).strict();
+const classTeacherAssignmentSchema = z.object({
+    classId: z.uuid(),
+    termId: z.uuid(),
+    teacherProfileId: z.uuid().nullable()
+}).strict();
+const principalRemarkSchema = z.object({
+    termId: z.uuid(),
+    remark: z.string().trim().max(2000)
+}).strict();
+const reportRemarkParamsSchema = z.object({
+    studentId: z.uuid(),
+    classId: z.uuid()
 }).strict();
 const periodIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const teacherIdParamsSchema = z.object({ id: z.uuid() }).strict();
@@ -492,7 +510,16 @@ async function fetchAdminReportData(client, filters) {
         return { error: "Reporting term not found.", status: 404 };
     }
     if (!period) {
-        return { terms, classes: classesResult.rows, subjects: [], period: null, reports: [] };
+        return {
+            terms,
+            classes: classesResult.rows,
+            subjects: [],
+            classTeachers: [],
+            classTeacherAssignments: [],
+            gradingCriteria,
+            period: null,
+            reports: []
+        };
     }
 
     const [subjectResult, reportResult] = await Promise.all([
@@ -597,10 +624,82 @@ async function fetchAdminReportData(client, filters) {
                 report.studentName.toLowerCase().includes(filters.search.toLowerCase()) ||
                 report.admissionNumber.toLowerCase().includes(filters.search.toLowerCase()))
         );
+    const [classTeacherRows, classTeacherCandidates, remarkRows] = await Promise.all([
+        client.query(`
+            SELECT DISTINCT ON (assignments.class_id)
+                   assignments.class_id AS "classId",
+                   assignments.teacher_profile_id AS "teacherProfileId",
+                   profiles.full_name AS "teacherName"
+            FROM class_teacher_assignments AS assignments
+            LEFT JOIN teacher_profiles AS profiles
+              ON profiles.id = assignments.teacher_profile_id
+            WHERE assignments.academic_year_id = $1
+              AND assignments.term_id = $2
+            ORDER BY assignments.class_id, assignments.revision DESC
+        `, [period.academicYearId, period.termId]),
+        client.query(`
+            SELECT id AS "teacherProfileId", full_name AS "teacherName"
+            FROM teacher_profiles
+            WHERE status = 'active'
+            ORDER BY full_name, id
+        `),
+        reports.length
+            ? client.query(`
+                SELECT DISTINCT ON (
+                           remarks.student_id, remarks.class_id, remarks.remark_type
+                       )
+                       remarks.student_id AS "studentId",
+                       remarks.class_id AS "classId",
+                       remarks.remark_type AS "remarkType",
+                       remarks.remark
+                FROM student_report_remarks AS remarks
+                WHERE remarks.academic_year_id = $1
+                  AND remarks.term_id = $2
+                  AND EXISTS (
+                      SELECT 1
+                      FROM unnest($3::uuid[], $4::uuid[])
+                               AS requested(student_id, class_id)
+                      WHERE requested.student_id = remarks.student_id
+                        AND requested.class_id = remarks.class_id
+                  )
+                ORDER BY remarks.student_id, remarks.class_id,
+                         remarks.remark_type, remarks.revision DESC
+            `, [
+                period.academicYearId,
+                period.termId,
+                reports.map(report => report.studentId),
+                reports.map(report => report.classId)
+            ])
+            : Promise.resolve({ rows: [] })
+    ]);
+    const classTeacherByClass = new Map(
+        classTeacherRows.rows.map(row => [row.classId, row])
+    );
+    const reportRemarkByKey = new Map(
+        remarkRows.rows.map(row => [
+            `${row.studentId}:${row.classId}:${row.remarkType}`,
+            row.remark
+        ])
+    );
+    reports.forEach(report => {
+        const classTeacher = classTeacherByClass.get(report.classId);
+        report.gradingCriteria = gradingCriteria;
+        report.classTeacherId = classTeacher?.teacherProfileId || null;
+        report.classTeacherName = classTeacher?.teacherName || "";
+        report.classTeacherRemark = reportRemarkByKey.get(
+            `${report.studentId}:${report.classId}:class_teacher`
+        ) || "";
+        report.principalRemark = reportRemarkByKey.get(
+            `${report.studentId}:${report.classId}:principal`
+        ) || "";
+    });
     return {
         terms,
         classes: classesResult.rows,
         subjects: subjectResult.rows,
+        classTeachers: classTeacherCandidates.rows,
+        classTeacherAssignments: classTeacherRows.rows,
+        gradingCriteria,
         period: selectedPeriod,
         reports
     };
@@ -1361,6 +1460,121 @@ export function createAdminRouter({
                 client => fetchAdminReportData(client, request.validated.query));
             if (result.error) return response.status(result.status).json({ error: result.error });
             return response.json(result);
+        }
+    );
+
+    router.put("/class-teacher-assignments", authenticate, requireCsrf,
+        validateRequest({ body: classTeacherAssignmentSchema }),
+        async (request, response) => {
+            const { classId, termId, teacherProfileId } = request.validated.body;
+            try {
+                const assignment = await withRequestContext(
+                    poolProvider(),
+                    { role: "admin" },
+                    async client => {
+                        const { rows: periodRows } = await client.query(`
+                            SELECT classes.id AS "classId",
+                                   terms.academic_year_id AS "academicYearId"
+                            FROM classes
+                            JOIN terms ON terms.id = $2
+                            WHERE classes.id = $1
+                        `, [classId, termId]);
+                        const period = periodRows[0];
+                        if (!period) {
+                            const error = new Error("Class or reporting term not found.");
+                            error.status = 404;
+                            throw error;
+                        }
+                        if (teacherProfileId) {
+                            const { rows: teacherRows } = await client.query(`
+                                SELECT id
+                                FROM teacher_profiles
+                                WHERE id = $1 AND status = 'active'
+                            `, [teacherProfileId]);
+                            if (!teacherRows[0]) {
+                                const error = new Error("Active teacher not found.");
+                                error.status = 404;
+                                throw error;
+                            }
+                        }
+                        const revision = await appendClassTeacherAssignment(client, {
+                            classId,
+                            academicYearId: period.academicYearId,
+                            termId,
+                            teacherProfileId,
+                            assignedByUserId: request.auth.userId
+                        });
+                        return {
+                            classId,
+                            academicYearId: period.academicYearId,
+                            termId,
+                            teacherProfileId,
+                            revision
+                        };
+                    }
+                );
+                return response.json({ assignment });
+            } catch (error) {
+                if (error.status === 404) {
+                    return response.status(error.status).json({ error: error.message });
+                }
+                throw error;
+            }
+        }
+    );
+
+    router.put("/reports/:studentId/:classId/principal-remarks",
+        authenticate, requireCsrf,
+        validateRequest({
+            params: reportRemarkParamsSchema,
+            body: principalRemarkSchema
+        }),
+        async (request, response) => {
+            const { studentId, classId } = request.validated.params;
+            const { termId, remark } = request.validated.body;
+            try {
+                const saved = await withRequestContext(
+                    poolProvider(),
+                    { role: "admin" },
+                    async client => {
+                        const { rows } = await client.query(`
+                            SELECT enrollment.academic_year_id AS "academicYearId"
+                            FROM student_class_assignments AS enrollment
+                            JOIN terms
+                              ON terms.id = $3
+                             AND terms.academic_year_id = enrollment.academic_year_id
+                            WHERE enrollment.student_id = $1
+                              AND enrollment.class_id = $2
+                              AND enrollment.status IN
+                                  ('active', 'transferred', 'completed')
+                            LIMIT 1
+                        `, [studentId, classId, termId]);
+                        if (!rows[0]) {
+                            const error = new Error(
+                                "Student report not found for the selected class and term."
+                            );
+                            error.status = 404;
+                            throw error;
+                        }
+                        const revision = await appendStudentReportRemark(client, {
+                            studentId,
+                            classId,
+                            academicYearId: rows[0].academicYearId,
+                            termId,
+                            remarkType: "principal",
+                            remark,
+                            updatedByUserId: request.auth.userId
+                        });
+                        return { studentId, classId, termId, remark, revision };
+                    }
+                );
+                return response.json({ remark: saved });
+            } catch (error) {
+                if (error.status === 404) {
+                    return response.status(404).json({ error: error.message });
+                }
+                throw error;
+            }
         }
     );
 

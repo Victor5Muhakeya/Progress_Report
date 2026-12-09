@@ -1,6 +1,7 @@
 import PDFDocument from "pdfkit";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { gradingCriteria } from "./grading-criteria.js";
 
 const logoPath = fileURLToPath(new URL("../../../asserts/images/images.jpg", import.meta.url));
 const pageMargin = 36;
@@ -34,6 +35,163 @@ function sectionTitle(document, title, report) {
     document.moveDown(0.5).font("Helvetica-Bold").fontSize(10)
         .fillColor("#193b34").text(title.toUpperCase());
     document.moveDown(0.4);
+}
+
+function drawStudentDetails(document, report) {
+    const tableWidth = document.page.width - pageMargin * 2;
+    const columnGap = 14;
+    const columnWidth = (tableWidth - columnGap) / 2;
+    const details = [
+        ["Student name", report.studentName],
+        ["Admission no.", report.admissionNumber],
+        ["Class / stream", [report.className, report.stream].filter(Boolean).join(" / ")],
+        ["Academic year", report.academicYear],
+        ["Term", report.termName],
+        ["Class position", report.overallPosition ?? "-"],
+        ["Date issued", report.dateIssued || "-"]
+    ];
+    const rows = [];
+    for (let index = 0; index < details.length; index += 2) {
+        const row = details.slice(index, index + 2).map(([label, value]) => ({
+            label,
+            value: String(value ?? "-")
+        }));
+        const valueHeights = row.map(item => document.heightOfString(item.value, {
+            width: columnWidth - 14,
+            font: "Helvetica-Bold",
+            fontSize: 9
+        }));
+        rows.push({ cells: row, height: Math.max(34, ...valueHeights.map(height => height + 18)) });
+    }
+
+    const totalHeight = rows.reduce((total, row) => total + row.height, 0) + 10;
+    ensureSpace(document, totalHeight, report);
+    const startY = document.y;
+    document.rect(pageMargin, startY, tableWidth, totalHeight)
+        .fillAndStroke("#f3f6f1", "#dfe5df");
+    rows.forEach((row, rowIndex) => {
+        const rowY = startY + rows.slice(0, rowIndex)
+            .reduce((total, previous) => total + previous.height, 0);
+        row.cells.forEach((item, columnIndex) => {
+            const x = pageMargin + 7 + columnIndex * (columnWidth + columnGap);
+            document.font("Helvetica-Bold").fontSize(7).fillColor("#5c6a60")
+                .text(item.label.toUpperCase(), x, rowY + 5, {
+                    width: columnWidth - 14
+                });
+            document.font("Helvetica-Bold").fontSize(9).fillColor("#202b25")
+                .text(item.value, x, rowY + 16, {
+                    width: columnWidth - 14,
+                    height: row.height - 19,
+                    lineBreak: true
+                });
+        });
+    });
+    document.y = startY + totalHeight + 8;
+}
+
+function drawPerformanceSummary(document, report) {
+    const tableWidth = document.page.width - pageMargin * 2;
+    const columnWidth = tableWidth / 4;
+    const values = [
+        ["Average Mark", report.averageMark === null ? "-" : `${report.averageMark.toFixed(2)}%`],
+        ["Overall Grade", report.overallGrade || "-"],
+        ["Overall Position", report.overallPosition ?? "-"],
+        ["Examination Result", report.examinationStatus || "INCOMPLETE"]
+    ];
+    const height = 43;
+    ensureSpace(document, height, report);
+    const y = document.y;
+    values.forEach(([label, value], index) => {
+        const x = pageMargin + index * columnWidth;
+        document.rect(x, y, columnWidth, height)
+            .fillAndStroke("#ffffff", "#dfe5df");
+        document.font("Helvetica-Bold").fontSize(7).fillColor("#5c6a60")
+            .text(label.toUpperCase(), x + 5, y + 6, {
+                width: columnWidth - 10,
+                align: "center",
+                lineBreak: false
+            });
+        document.font("Helvetica-Bold").fontSize(9).fillColor("#202b25")
+            .text(String(value), x + 5, y + 21, {
+                width: columnWidth - 10,
+                align: "center",
+                lineBreak: false,
+                ellipsis: true
+            });
+    });
+    document.y = y + height + 6;
+}
+
+function drawRemarkBox(document, title, remark, report) {
+    const width = document.page.width - pageMargin * 2;
+    const text = String(remark || "No remark recorded.");
+    const textHeight = document.heightOfString(text, {
+        width: width - 18,
+        font: "Helvetica",
+        fontSize: 9,
+        lineGap: 2
+    });
+    const height = Math.max(68, textHeight + 28);
+    ensureSpace(document, height + 28, report);
+    document.font("Helvetica-Bold").fontSize(9).fillColor("#193b34")
+        .text(title.toUpperCase(), pageMargin, document.y);
+    document.moveDown(0.5);
+    const y = document.y;
+    document.rect(pageMargin, y, width, height)
+        .fillAndStroke("#f8faf6", "#dfe5df");
+    document.font("Helvetica").fontSize(9).fillColor("#202b25")
+        .text(text, pageMargin + 9, y + 9, {
+            width: width - 18,
+            height: height - 18,
+            lineGap: 2
+        });
+    document.y = y + height + 15;
+}
+
+function drawReportRemarksPage(document, report) {
+    document.addPage();
+    drawHeader(document, report);
+    document.font("Helvetica-Bold").fontSize(13).fillColor("#193b34")
+        .text("GRADING CRITERIA", { align: "center" });
+    document.moveDown(0.7);
+    document.font("Helvetica").fontSize(8).fillColor("#202b25")
+        .text(
+            `Student: ${report.studentName}    Class: ${report.className}${report.stream ? ` / ${report.stream}` : ""}`,
+            { align: "center" }
+        )
+        .text(
+            `Academic year: ${report.academicYear}    Term: ${report.termName}    Print date: ${report.dateIssued || "-"}`,
+            { align: "center" }
+        );
+    document.moveDown(0.8);
+
+    const tableWidth = document.page.width - pageMargin * 2;
+    const columns = [
+        { width: tableWidth * 0.23 },
+        { width: tableWidth * 0.77 }
+    ];
+    const headings = ["GRADE", "COMMENT"];
+    drawTableRow(document, columns, headings, {
+        header: true,
+        bold: true,
+        report,
+        fontSize: 8
+    });
+    (report.gradingCriteria || gradingCriteria).forEach((criteria, index) => {
+        drawTableRow(document, columns, [
+            `${criteria.grade} (${criteria.range})`,
+            `${criteria.comment}\n${criteria.description}`
+        ], {
+            report,
+            alternate: index % 2 === 1,
+            repeatHeader: headings,
+            fontSize: 8
+        });
+    });
+
+    document.moveDown(1);
+    drawRemarkBox(document, "Class Teacher", report.classTeacherRemark, report);
+    drawRemarkBox(document, "Principal", report.principalRemark, report);
 }
 
 function drawTableRow(document, columns, values, options = {}) {
@@ -121,26 +279,7 @@ export function createStudentReportPdf(report) {
     }
 
     sectionTitle(document, "Student Information", report);
-    const details = [
-        ["Student name", report.studentName],
-        ["Admission no.", report.admissionNumber],
-        ["Class / stream", [report.className, report.stream].filter(Boolean).join(" / ")],
-        ["Academic year", report.academicYear],
-        ["Class position", report.overallPosition ?? "-"],
-        ["Date issued", report.dateIssued || "-"]
-    ];
-    const detailColumnWidth = (document.page.width - pageMargin * 2 - 20) / 3;
-    details.forEach(([label, value], index) => {
-        const column = index % 3;
-        const row = Math.floor(index / 3);
-        const x = pageMargin + column * (detailColumnWidth + 10);
-        const y = document.y + row * 32;
-        document.font("Helvetica-Bold").fontSize(7).fillColor("#5c6a60")
-            .text(String(label).toUpperCase(), x, y, { width: detailColumnWidth });
-        document.font("Helvetica-Bold").fontSize(9).fillColor("#202b25")
-            .text(String(value ?? "-"), x, y + 11, { width: detailColumnWidth });
-    });
-    document.y += 72;
+    drawStudentDetails(document, report);
 
     sectionTitle(document, "Academic Performance", report);
     const tableWidth = document.page.width - pageMargin * 2;
@@ -173,53 +312,17 @@ export function createStudentReportPdf(report) {
         });
     });
 
-    sectionTitle(document, "Examination Result", report);
-    const english = report.englishMark === null || report.englishMark === undefined
-        ? "Not submitted"
-        : `${report.englishMark}%`;
-    const bestFive = report.bestFiveSubjects.length
-        ? report.bestFiveSubjects.map(subject => `${subject.subjectName} (${subject.mark}%)`).join(", ")
-        : "No non-English marks submitted";
-    document.font("Helvetica-Bold").fontSize(9).fillColor("#202b25")
-        .text(`English (compulsory): ${english}`);
-    document.moveDown(0.35);
-    document.font("Helvetica").fontSize(8)
-        .text(`Selected best five non-English subjects: ${bestFive}`);
-    document.moveDown(0.45);
-    document.font("Helvetica-Bold").fontSize(9)
-        .text(`Result: ${report.examinationStatus || "INCOMPLETE"}`);
-    document.font("Helvetica").fontSize(8)
-        .text(`Average Mark: ${report.averageMark === null ? "-" : `${report.averageMark.toFixed(2)}%`}    Overall Grade: ${report.overallGrade || "-"}    Overall Position: ${report.overallPosition ?? "-"}`);
+    sectionTitle(document, "Overall Performance", report);
+    drawPerformanceSummary(document, report);
 
-    sectionTitle(document, "Grading Scale", report);
-    const gradeColumns = [
-        { width: tableWidth * 0.2 },
-        { width: tableWidth * 0.3 },
-        { width: tableWidth * 0.5 }
-    ];
-    drawTableRow(document, gradeColumns, ["Grade", "Mark", "Remark"], {
-        header: true,
-        bold: true,
-        report,
-        fontSize: 8
-    });
-    [
-        ["A", "85-100", "Excellent"],
-        ["B", "75-84", "Very Good"],
-        ["C", "65-74", "Good"],
-        ["D", "50-64", "Average"],
-        ["F", "0-49", "F"]
-    ].forEach((row, index) => drawTableRow(document, gradeColumns, row, {
-        report,
-        alternate: index % 2 === 1
-    }));
-
-    ensureSpace(document, 68, report);
+    ensureSpace(document, 65, report);
     document.moveDown(1);
-    document.font("Helvetica").fontSize(8).fillColor("#202b25")
-        .text("Class Teacher: __________________", pageMargin, document.y, { continued: true })
-        .text("   Headteacher: __________________", { continued: true })
-        .text("   Date: __________________");
+    document.font("Helvetica-Bold").fontSize(8).fillColor("#202b25")
+        .text("OFFICIAL STAMP", pageMargin, document.y);
+    const stampY = document.y + 10;
+    document.rect(pageMargin, stampY, 82, 62).strokeColor("#8b968d").stroke();
+    document.y = stampY + 68;
+    drawReportRemarksPage(document, report);
     return document;
 }
 

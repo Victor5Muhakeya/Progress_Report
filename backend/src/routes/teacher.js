@@ -9,6 +9,11 @@ import { validateRequest } from "../middleware/request-validation.js";
 import { withRequestContext } from "../db/request-context.js";
 import { gradeForMark, remarkForMark } from "../reporting/grades.js";
 import { examinationResultForSubjects } from "../reporting/examination.js";
+import {
+    appendStudentReportRemark,
+    lockClassTeacherAssignment
+} from "../reporting/report-remarks.js";
+import { gradingCriteria } from "../reporting/grading-criteria.js";
 
 const resultEntryQuerySchema = z.object({
     termId: z.uuid().optional(),
@@ -29,6 +34,14 @@ const saveClassResultsSchema = z.object({
         .refine(rows => new Set(rows.map(row => row.studentId)).size === rows.length, {
             message: "Each student can appear only once."
         })
+}).strict();
+const classTeacherRemarkSchema = z.object({
+    classId: z.uuid(),
+    termId: z.uuid(),
+    remark: z.string().trim().max(2000)
+}).strict();
+const teacherReportRemarkParamsSchema = z.object({
+    studentId: z.uuid()
 }).strict();
 const activePeriodQuery = `
     SELECT years.id AS academic_year_id,
@@ -236,6 +249,7 @@ export function createTeacherRouter({
                 let subjects = [];
                 let students = [];
                 let examinationResults = [];
+                let classTeacherRemarks = null;
 
                 if (selectedPeriod) {
                     const { rows: classRows } = await client.query(`
@@ -250,17 +264,34 @@ export function createTeacherRouter({
                         JOIN students ON students.id = enrollment.student_id
                                      AND students.status = 'active'
                         WHERE classes.is_active
-                          AND EXISTS (
-                              SELECT 1
-                              FROM teacher_subject_assignments AS assignments
-                              JOIN subjects ON subjects.id = assignments.subject_id
-                                           AND subjects.is_active
-                              WHERE assignments.teacher_id = $1
-                                AND assignments.academic_year_id = $2
-                                AND assignments.term_id = $3
-                                AND assignments.is_active
-                                AND (assignments.class_id IS NULL OR
-                                     assignments.class_id = classes.id)
+                          AND (
+                              EXISTS (
+                                  SELECT 1
+                                  FROM teacher_subject_assignments AS assignments
+                                  JOIN subjects ON subjects.id = assignments.subject_id
+                                               AND subjects.is_active
+                                  WHERE assignments.teacher_id = $1
+                                    AND assignments.academic_year_id = $2
+                                    AND assignments.term_id = $3
+                                    AND assignments.is_active
+                                    AND (assignments.class_id IS NULL OR
+                                         assignments.class_id = classes.id)
+                              )
+                              OR EXISTS (
+                                  SELECT 1
+                                  FROM class_teacher_assignments AS assigned
+                                  WHERE assigned.class_id = classes.id
+                                    AND assigned.academic_year_id = $2
+                                    AND assigned.term_id = $3
+                                    AND assigned.teacher_profile_id = $1
+                                    AND assigned.revision = (
+                                        SELECT max(latest.revision)
+                                        FROM class_teacher_assignments AS latest
+                                        WHERE latest.class_id = classes.id
+                                          AND latest.academic_year_id = $2
+                                          AND latest.term_id = $3
+                                    )
+                              )
                           )
                         GROUP BY classes.id
                         ORDER BY classes.form_number, classes.stream, classes.name
@@ -330,6 +361,56 @@ export function createTeacherRouter({
                                     ? ""
                                     : remarkForMark(Number(student.mark))
                             }));
+                        }
+                        const { rows: classTeacherRows } = await client.query(`
+                            SELECT teacher_profile_id AS "teacherProfileId"
+                            FROM class_teacher_assignments
+                            WHERE class_id = $1
+                              AND academic_year_id = $2
+                              AND term_id = $3
+                            ORDER BY revision DESC
+                            LIMIT 1
+                        `, [
+                            filters.classId,
+                            selectedPeriod.academicYearId,
+                            selectedPeriod.termId
+                        ]);
+                        if (classTeacherRows[0]?.teacherProfileId ===
+                            request.teacherAuth.teacherProfileId) {
+                            const { rows: remarkStudents } = await client.query(`
+                                SELECT students.id, students.full_name AS "fullName",
+                                       students.admission_number AS "admissionNumber",
+                                       coalesce(latest_remark.remark, '') AS remark
+                                FROM student_class_assignments AS enrollment
+                                JOIN students ON students.id = enrollment.student_id
+                                LEFT JOIN LATERAL (
+                                    SELECT remarks.remark
+                                    FROM student_report_remarks AS remarks
+                                    WHERE remarks.student_id = enrollment.student_id
+                                      AND remarks.class_id = enrollment.class_id
+                                      AND remarks.academic_year_id =
+                                          enrollment.academic_year_id
+                                      AND remarks.term_id = $3
+                                      AND remarks.remark_type = 'class_teacher'
+                                    ORDER BY remarks.revision DESC
+                                    LIMIT 1
+                                ) AS latest_remark ON true
+                                WHERE enrollment.class_id = $1
+                                  AND enrollment.academic_year_id = $2
+                                  AND enrollment.status IN
+                                      ('active', 'transferred', 'completed')
+                                ORDER BY students.full_name, students.admission_number
+                            `, [
+                                filters.classId,
+                                selectedPeriod.academicYearId,
+                                selectedPeriod.termId
+                            ]);
+                            classTeacherRemarks = {
+                                canEdit: true,
+                                students: remarkStudents
+                            };
+                        } else {
+                            classTeacherRemarks = { canEdit: false, students: [] };
                         }
                         if (filters.includeExaminationResults === "true") {
                             await client.query(
@@ -403,11 +484,100 @@ export function createTeacherRouter({
                     classes,
                     subjects,
                     students,
-                    examinationResults
+                    examinationResults,
+                    classTeacherRemarks,
+                    gradingCriteria
                 };
             });
             if (result.error) return response.status(result.status).json({ error: result.error });
             return response.json(result);
+        }
+    );
+
+    router.put("/class-teacher-remarks/:studentId",
+        authenticate, requireCsrf,
+        validateRequest({
+            params: teacherReportRemarkParamsSchema,
+            body: classTeacherRemarkSchema
+        }),
+        async (request, response) => {
+            const { studentId } = request.validated.params;
+            const { classId, termId, remark } = request.validated.body;
+            try {
+                const saved = await withRequestContext(poolProvider(), {
+                    role: "teacher",
+                    teacherProfileId: request.teacherAuth.teacherProfileId
+                }, async client => {
+                    const { rows: enrollmentRows } = await client.query(`
+                        SELECT enrollment.academic_year_id AS "academicYearId"
+                        FROM student_class_assignments AS enrollment
+                        JOIN terms
+                          ON terms.id = $3
+                         AND terms.academic_year_id = enrollment.academic_year_id
+                        WHERE enrollment.student_id = $1
+                          AND enrollment.class_id = $2
+                          AND enrollment.status IN
+                              ('active', 'transferred', 'completed')
+                        LIMIT 1
+                    `, [studentId, classId, termId]);
+                    const enrollment = enrollmentRows[0];
+                    if (!enrollment) {
+                        const error = new Error(
+                            "Student report not found for the selected class and term."
+                        );
+                        error.status = 404;
+                        throw error;
+                    }
+                    await lockClassTeacherAssignment(client, {
+                        classId,
+                        academicYearId: enrollment.academicYearId,
+                        termId
+                    });
+                    const { rows: assignmentRows } = await client.query(`
+                        SELECT teacher_profile_id AS "teacherProfileId"
+                        FROM class_teacher_assignments
+                        WHERE class_id = $1
+                          AND academic_year_id = $2
+                          AND term_id = $3
+                        ORDER BY revision DESC
+                        LIMIT 1
+                    `, [classId, enrollment.academicYearId, termId]);
+                    if (assignmentRows[0]?.teacherProfileId !==
+                        request.teacherAuth.teacherProfileId) {
+                        const error = new Error(
+                            "Only the assigned class teacher may update these remarks."
+                        );
+                        error.status = 403;
+                        throw error;
+                    }
+                    const { rows: profileRows } = await client.query(`
+                        SELECT user_id AS "userId"
+                        FROM teacher_profiles
+                        WHERE id = $1 AND status = 'active'
+                    `, [request.teacherAuth.teacherProfileId]);
+                    if (!profileRows[0]) {
+                        const error = new Error("Active teacher profile not found.");
+                        error.status = 403;
+                        throw error;
+                    }
+                    const revision = await appendStudentReportRemark(client, {
+                        studentId,
+                        classId,
+                        academicYearId: enrollment.academicYearId,
+                        termId,
+                        remarkType: "class_teacher",
+                        remark,
+                        updatedByUserId: profileRows[0].userId
+                    });
+                    return { studentId, classId, termId, remark, revision };
+                });
+                return response.json({ remark: saved });
+            } catch (error) {
+                if ([403, 404].includes(error.status)) {
+                    return response.status(error.status).json({ error: error.message });
+                }
+                throw error;
+            }
         }
     );
 
