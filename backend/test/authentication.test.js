@@ -684,6 +684,48 @@ test("frontend API base preserves local host for cookies and requires production
     );
 });
 
+test("frontend report downloads use the mounted POST route and administrator CSRF token", async () => {
+    const source = await readFile(
+        new URL("../../js/auth-client.js", import.meta.url),
+        "utf8"
+    );
+    const requests = [];
+    const context = {
+        document: { querySelector: () => ({ content: "https://api.example/api" }) },
+        window: { location: new URL("https://school.example/admin-dashboard.html") },
+        URL,
+        Headers,
+        sessionStorage: {
+            getItem: () => "csrf-token",
+            setItem() {},
+            removeItem() {}
+        },
+        fetch: async (url, options) => {
+            requests.push({ url, options });
+            return {
+                ok: true,
+                headers: { get: () => "application/pdf" },
+                json: async () => ({})
+            };
+        }
+    };
+    runInNewContext(source, context);
+
+    const payload = {
+        termId: "term-id",
+        bulk: false,
+        reports: [{ studentId: "student-id", classId: "class-id" }]
+    };
+    await context.window.EaglesAuth.downloadAdminReports(payload);
+
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, "https://api.example/api/admin/reports/download");
+    assert.equal(requests[0].options.method, "POST");
+    assert.equal(requests[0].options.credentials, "include");
+    assert.equal(requests[0].options.headers.get("X-CSRF-Token"), "csrf-token");
+    assert.deepEqual(JSON.parse(requests[0].options.body), payload);
+});
+
 test("frontend subject APIs use the shared authenticated API client", async () => {
     const source = await readFile(
         new URL("../../js/auth-client.js", import.meta.url),
