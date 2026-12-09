@@ -1564,6 +1564,9 @@
             <tr><td class="admin-report-criteria-grade">${esc(item.grade)}<small>${esc(item.range)}</small></td>
                 <td class="admin-report-criteria-comment"><strong>${esc(item.comment)}</strong>
                     <span>${esc(item.description)}</span></td></tr>`).join("");
+        const gradingScaleRows = criteria.map(item => `
+            <tr><td>${esc(item.grade)}</td><td>${esc(item.range)}</td>
+                <td>${esc(item.grade === "F" ? "F" : item.comment)}</td></tr>`).join("");
         return `<div class="admin-report-document">
             <article class="admin-report-card${incomplete ? " is-incomplete" : ""}">
             ${incomplete ? `<div class="admin-report-watermark" aria-hidden="true">INCOMPLETE - DRAFT</div>
@@ -1603,8 +1606,16 @@
                 <div><strong>Overall Position</strong><span>${esc(report.overallPosition ?? "-")}</span></div>
                 <div><strong>Examination Result</strong><span>${esc(report.examinationStatus || "INCOMPLETE")}</span></div>
             </div>
-            ${incomplete ? `<p class="admin-report-provisional-note">* Provisional - Based on ${report.markedSubjectCount} of ${report.expectedSubjectCount} subjects</p>` : ""}
-            <div class="admin-report-stamp"><strong>OFFICIAL STAMP</strong></div>
+            <div class="admin-report-footer-grid">
+                <div class="admin-report-stamp"><strong>OFFICIAL STAMP</strong></div>
+                <section class="admin-report-grading-scale" aria-label="Grading scale">
+                    <h3>GRADING SCALE</h3>
+                    <table class="admin-report-table">
+                        <thead><tr><th>Grade</th><th>Mark</th><th>Remark</th></tr></thead>
+                        <tbody>${gradingScaleRows}</tbody>
+                    </table>
+                </section>
+            </div>
             </article>
             <article class="admin-report-second-page">
                 <header class="admin-report-heading">

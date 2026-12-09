@@ -122,6 +122,76 @@ function drawPerformanceSummary(document, report) {
     document.y = y + height + 6;
 }
 
+function drawReportFooter(document, report) {
+    const tableWidth = document.page.width - pageMargin * 2;
+    const stampWidth = 100;
+    const columnGap = 14;
+    const scaleX = pageMargin + stampWidth + columnGap;
+    const scaleWidth = tableWidth - stampWidth - columnGap;
+    const titleHeight = 14;
+    const headerHeight = 19;
+    const rowHeight = 18;
+    const stampHeight = 100;
+    const criteria = report.gradingCriteria || gradingCriteria;
+    const scaleHeight = headerHeight + rowHeight * criteria.length;
+    const contentHeight = titleHeight + Math.max(stampHeight, scaleHeight) + 10;
+
+    ensureSpace(document, contentHeight, report);
+    const startY = document.y;
+    const stampY = startY + titleHeight;
+    document.font("Helvetica-Bold").fontSize(8).fillColor("#202b25")
+        .text("OFFICIAL STAMP", pageMargin, startY);
+    document.rect(pageMargin, stampY, stampWidth, stampHeight)
+        .strokeColor("#8b968d").stroke();
+
+    document.font("Helvetica-Bold").fontSize(9).fillColor("#193b34")
+        .text("GRADING SCALE", scaleX, startY, {
+            width: scaleWidth,
+            align: "center"
+        });
+
+    const columnWidths = [
+        scaleWidth * 0.18,
+        scaleWidth * 0.27,
+        scaleWidth * 0.55
+    ];
+    const drawRow = (values, y, height, { header = false, alternate = false } = {}) => {
+        let x = scaleX;
+        values.forEach((value, index) => {
+            const width = columnWidths[index];
+            document.rect(x, y, width, height)
+                .fillAndStroke(
+                    header ? "#245c4b" : alternate ? "#f1f3f5" : "#ffffff",
+                    "#dfe5df"
+                );
+            document.font(header ? "Helvetica-Bold" : "Helvetica")
+                .fontSize(8)
+                .fillColor(header ? "#ffffff" : "#202b25")
+                .text(value, x + 5, y + 5, {
+                    width: width - 10,
+                    height: height - 8,
+                    lineBreak: false,
+                    ellipsis: true
+                });
+            x += width;
+        });
+    };
+
+    let rowY = stampY;
+    drawRow(["Grade", "Mark", "Remark"], rowY, headerHeight, { header: true });
+    rowY += headerHeight;
+    criteria.forEach((item, index) => {
+        drawRow([
+            item.grade,
+            item.range,
+            item.grade === "F" ? "F" : item.comment
+        ], rowY, rowHeight, { alternate: index % 2 === 1 });
+        rowY += rowHeight;
+    });
+
+    document.y = Math.max(stampY + stampHeight, rowY) + 10;
+}
+
 function drawRemarkBox(document, title, remark, report) {
     const width = document.page.width - pageMargin * 2;
     const text = String(remark || "No remark recorded.");
@@ -315,13 +385,8 @@ export function createStudentReportPdf(report) {
     sectionTitle(document, "Overall Performance", report);
     drawPerformanceSummary(document, report);
 
-    ensureSpace(document, 65, report);
     document.moveDown(1);
-    document.font("Helvetica-Bold").fontSize(8).fillColor("#202b25")
-        .text("OFFICIAL STAMP", pageMargin, document.y);
-    const stampY = document.y + 10;
-    document.rect(pageMargin, stampY, 82, 62).strokeColor("#8b968d").stroke();
-    document.y = stampY + 68;
+    drawReportFooter(document, report);
     drawReportRemarksPage(document, report);
     return document;
 }

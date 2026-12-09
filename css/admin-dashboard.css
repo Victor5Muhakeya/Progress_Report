@@ -248,13 +248,18 @@ tbody tr:hover { background: #fbfcf9; }
 .admin-report-summary strong { color: var(--green-dark); font-weight: 700; }
 .admin-report-summary span { color: #1a1a1a; font-weight: 700; }
 .admin-report-summary small { color: #555; font-weight: 400; }
-.admin-report-grading .admin-report-table thead th { background-color: var(--green-dark); color: #fff; font-weight: 700; }
 .admin-report-summary small { font-size: 9px; line-height: 1.3; }
 .admin-report-grade-summary { margin: 0 0 10px; padding: 7px 9px; border: 1px solid #d5ddd5; font-size: 11px; font-weight: 700; text-align: center; }
-.admin-report-footer-grid { display: grid; grid-template-columns: 60% 40%; gap: 0; align-items: center; margin-top: 10px; break-inside: avoid; page-break-inside: avoid; }
-.admin-report-grading > strong { display: block; margin: 10px 0 6px; font-size: 11px; text-transform: uppercase; }
-.admin-report-stamp { display: flex; width: 35mm; height: 35mm; justify-self: center; justify-content: center; align-items: flex-start; padding-top: 5px; border: 1px solid #000; color: #000; font-size: 10px; text-align: center; }
-.admin-report-provisional-note { margin: 6px 0 0; font-size: 10px; font-weight: 700; text-align: center; }
+.admin-report-footer-grid { display: grid; grid-template-columns: 35mm minmax(0, 1fr); gap: 6mm; align-items: center; margin-top: 10px; break-inside: avoid; page-break-inside: avoid; }
+.admin-report-stamp { display: flex; width: 35mm; height: 35mm; justify-content: center; align-items: flex-start; padding-top: 5px; border: 1px solid #000; color: #000; font-size: 10px; text-align: center; }
+.admin-report-grading-scale { min-width: 0; }
+.admin-report-grading-scale h3 { margin: 0 0 6px; color: var(--green-dark); font-size: 11px; text-align: center; }
+.admin-report-grading-scale .admin-report-table { table-layout: fixed; }
+.admin-report-grading-scale th, .admin-report-grading-scale td { padding: 5px; font-size: 9px; }
+.admin-report-grading-scale thead th { background: var(--green); color: #fff; }
+.admin-report-grading-scale th:nth-child(1) { width: 18%; }
+.admin-report-grading-scale th:nth-child(2) { width: 27%; }
+.admin-report-grading-scale tbody tr:nth-child(even) { background: #f1f3f5; }
 .admin-report-signatures { display: flex; justify-content: space-between; gap: 12px; margin-top: 20px; font-size: 10px; }
 .admin-report-incomplete { margin: 14px 0 0; color: #896519; font-size: 11px; font-weight: 700; }
 .report-empty { margin-top: 14px; color: var(--muted); }
@@ -299,7 +304,8 @@ body.admin-print-preview-open > .dialog { display: none !important; }
     .admin-report-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
     .admin-report-summary > div { padding: 5px 3px; }
     .admin-report-summary strong, .admin-report-summary span { font-size: 9px; }
-    .admin-report-footer-grid { grid-template-columns: minmax(0, 1fr) 35mm; gap: 8px; }
+    .admin-report-footer-grid { grid-template-columns: 35mm minmax(0, 1fr); gap: 8px; }
+    .admin-report-grading-scale th, .admin-report-grading-scale td { padding: 3px; font-size: 8px; }
     .admin-report-signatures { flex-direction: column; }
     .admin-print-preview { padding: 10px; }
     .admin-print-preview-controls { align-items: flex-start; flex-direction: column; }
@@ -333,7 +339,7 @@ body.admin-print-preview-open > .dialog { display: none !important; }
     .report-footer-row { display: grid; grid-template-columns: 60% 40% !important; gap: 0; }
     .admin-report-grade-summary { display: none !important; }
     .admin-report-subjects thead th,
-    .admin-report-grading .admin-report-table thead th {
+    .admin-report-grading-scale .admin-report-table thead th {
         background-color: var(--green-dark) !important; color: #fff !important; font-weight: 700 !important;
     }
     .admin-report-subjects tbody tr:nth-child(odd) { background-color: #fff !important; }
