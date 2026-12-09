@@ -1552,15 +1552,20 @@
             ).join("")}</div>`;
         document.body.classList.add("admin-print-preview-open");
         preview.querySelector("[data-print-confirm]").addEventListener("click", () => {
-            renderAdminPrintPreview();
+            window.addEventListener("afterprint", closeAdminPrintPreview, { once: true });
             window.print();
         });
         preview.querySelector("[data-print-back]").addEventListener("click", () => {
-            printPreviewReports = null;
-            document.body.classList.remove("admin-print-preview-open");
-            preview.remove();
-            printPreviewShowGradeSummary = false;
+            closeAdminPrintPreview();
         });
+    }
+
+    function closeAdminPrintPreview() {
+        window.removeEventListener("afterprint", closeAdminPrintPreview);
+        printPreviewReports = null;
+        document.body.classList.remove("admin-print-preview-open");
+        document.getElementById("adminPrintPreview")?.remove();
+        printPreviewShowGradeSummary = false;
     }
 
     function openReportPrintPreview(reports, { showGradeSummary = false } = {}) {

@@ -266,4 +266,6 @@ test("download filenames are safe and existing browser print remains wired", asy
     );
     assert.match(dashboard, /data-print-confirm/);
     assert.match(dashboard, /window\.print\(\)/);
+    assert.match(dashboard, /window\.addEventListener\("afterprint", closeAdminPrintPreview/);
+    assert.match(dashboard, /function closeAdminPrintPreview\(\)[\s\S]*classList\.remove\("admin-print-preview-open"\)/);
 });
