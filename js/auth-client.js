@@ -144,6 +144,32 @@
             if (!response.ok) throw new Error(body?.error || "Reports could not be loaded.");
             return body;
         },
+        async assignClassTeacher(assignment) {
+            const { response, body } = await request("/admin/class-teacher-assignments", {
+                method: "PUT",
+                body: JSON.stringify(assignment)
+            });
+            if (!response.ok) {
+                throw new Error(body?.error || "Class teacher could not be assigned.");
+            }
+            return body.assignment;
+        },
+        async savePrincipalRemark(remark) {
+            const { response, body } = await request(
+                `/admin/reports/${encodeURIComponent(remark.studentId)}/${encodeURIComponent(remark.classId)}/principal-remarks`,
+                {
+                    method: "PUT",
+                    body: JSON.stringify({
+                        termId: remark.termId,
+                        remark: remark.remark
+                    })
+                }
+            );
+            if (!response.ok) {
+                throw new Error(body?.error || "Principal remark could not be saved.");
+            }
+            return body.remark;
+        },
         async downloadAdminReports(payload) {
             const { response, body } = await request("/admin/reports/download", {
                 method: "POST",
@@ -465,6 +491,23 @@
             });
             if (!response.ok) throw new Error(body?.error || "Class results could not be saved.");
             return body.results;
+        },
+        async saveTeacherClassTeacherRemark(remark) {
+            const { response, body } = await request(
+                `/teacher/class-teacher-remarks/${encodeURIComponent(remark.studentId)}`,
+                {
+                    method: "PUT",
+                    body: JSON.stringify({
+                        classId: remark.classId,
+                        termId: remark.termId,
+                        remark: remark.remark
+                    })
+                }
+            );
+            if (!response.ok) {
+                throw new Error(body?.error || "Class teacher remark could not be saved.");
+            }
+            return body.remark;
         },
         async teacherLogout() {
             const { response, body } = await request("/auth/teacher/logout", {

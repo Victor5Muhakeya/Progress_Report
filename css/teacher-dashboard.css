@@ -134,6 +134,17 @@ tbody tr:hover { background: #fbfcf9; }
 .results-entry-table input:disabled { border-color: transparent; background: transparent; color: var(--ink); }
 .result-row-actions { display: flex; gap: 5px; }
 .result-row-actions .button { min-height: 31px; padding: 5px 8px; font-size: 10px; }
+.class-teacher-remarks { margin-top: 16px; }
+.class-teacher-remark-list { display: grid; gap: 14px; }
+.class-teacher-remark-row { display: grid; grid-template-columns: minmax(170px, .7fr) minmax(240px, 2fr) auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 5px; }
+.class-teacher-remark-row > div:first-child { display: grid; gap: 3px; }
+.class-teacher-remark-row > div:first-child span { color: var(--muted); font-size: 11px; }
+.class-teacher-remark-row textarea { min-height: 76px; resize: vertical; padding: 9px 10px; border: 1px solid #d5ded6; border-radius: 4px; background: white; color: var(--ink); font: inherit; }
+.class-teacher-remark-actions { display: grid; justify-items: end; gap: 6px; }
+.class-teacher-remark-actions [role="status"] { min-height: 16px; font-size: 11px; }
+.class-teacher-remark-actions .form-success { color: #1d7147; }
+.class-teacher-remark-actions .form-error { color: #a52c2c; }
+.class-teacher-remark-actions button:disabled { cursor: wait; opacity: .6; }
 .teacher-toast { position: fixed; right: 22px; bottom: 20px; z-index: 40; max-width: min(440px, calc(100vw - 32px)); padding: 12px 16px; border: 1px solid #c9dacf; border-radius: 5px; background: var(--green-dark); color: white; font-size: 12px; opacity: 0; pointer-events: none; transform: translateY(8px); transition: opacity .16s ease, transform .16s ease; }
 .teacher-toast.visible { opacity: 1; transform: translateY(0); }
 .class-analysis-panel { margin-top: 16px; }
@@ -152,6 +163,8 @@ tbody tr:hover { background: #fbfcf9; }
 @media (max-width: 760px) {
     .results-entry-filters { grid-template-columns: 1fr; }
     .results-entry-actions { align-items: stretch; flex-direction: column; }
+    .class-teacher-remark-row { grid-template-columns: 1fr; }
+    .class-teacher-remark-actions { display: flex; justify-content: space-between; align-items: center; }
     .analysis-filters { grid-template-columns: 1fr; }
     .analysis-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .analysis-chart-grid { grid-template-columns: 1fr; }

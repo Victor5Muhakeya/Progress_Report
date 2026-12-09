@@ -26,6 +26,9 @@ function subjects(englishMark, otherMarks) {
 function report(studentId, studentName, examinationSubjects, complete = true) {
     const marked = examinationSubjects.filter(subject => subject.mark !== null);
     const examination = examinationResultForSubjects(examinationSubjects);
+    const averageMark = marked.length
+        ? marked.reduce((sum, subject) => sum + Number(subject.mark), 0) / marked.length
+        : null;
     return {
         studentId,
         studentName,
@@ -42,10 +45,13 @@ function report(studentId, studentName, examinationSubjects, complete = true) {
         expectedSubjectCount: examinationSubjects.length,
         markedSubjectCount: marked.length,
         isComplete: complete,
-        averageMark: marked.length
-            ? marked.reduce((sum, subject) => sum + Number(subject.mark), 0) / marked.length
-            : null,
-        overallGrade: "A",
+        averageMark,
+        overallGrade: averageMark === null
+            ? null
+            : averageMark >= 85 ? "A"
+                : averageMark >= 75 ? "B"
+                    : averageMark >= 65 ? "C"
+                        : averageMark >= 50 ? "D" : "F",
         overallPosition: 1,
         englishMark: examination.englishMark,
         bestFiveSubjects: examination.bestFiveSubjects,
@@ -170,7 +176,26 @@ test("individual downloads are valid A4 PDFs containing the requested student's 
     assert.match(decodedText, /Amina Kato/);
     assert.match(decodedText, /65%/);
     assert.match(decodedText, /Examination Result/i);
-    assert.match(decodedText, /Selected best five non-English subjects/);
+    assert.match(decodedText, /Average Mark/i);
+    assert.match(decodedText, /Overall Grade/i);
+    assert.match(decodedText, /Overall Position/i);
+    assert.match(decodedText, /GRADING CRITERIA/i);
+    assert.doesNotMatch(decodedText, /English \(compulsory\)/i);
+    assert.doesNotMatch(decodedText, /Selected best five non-English subjects/i);
+});
+
+test("long student names remain grouped in the downloaded PDF information section", async () => {
+    const studentName = `Amina ${"Kato ".repeat(24).trim()}`;
+    const pdf = await createStudentReportPdfBuffer(report("long-name", studentName, [
+        { subjectId: "english-id", subjectName: "English", mark: 75 }
+    ]));
+    const content = pdf.toString("latin1");
+    const decodedText = [...content.matchAll(/<([0-9a-f]{2,})>/gi)]
+        .map(([, value]) => Buffer.from(value, "hex").toString("ascii"))
+        .join("");
+
+    assert.match(decodedText, new RegExp(studentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(content, /\/Type \/Page\b/);
 });
 
 test("long subject tables paginate without dropping later report content", async () => {
@@ -190,7 +215,26 @@ test("long subject tables paginate without dropping later report content", async
         .join("");
     assert.ok((content.match(/\/Type \/Page\b/g) || []).length > 1);
     assert.match(decodedText, /Learning Area 44/);
-    assert.match(decodedText, /Grading Scale/i);
+    assert.match(decodedText, /GRADING CRITERIA/i);
+});
+
+test("the second report page includes exact grading descriptions and saved remarks", async () => {
+    const studentReport = report("remarks", "Moyo Student", [
+        { subjectId: "english", subjectName: "English", mark: 80 }
+    ]);
+    studentReport.classTeacherRemark = "Continue practicing reading each evening.";
+    studentReport.principalRemark = "Promoted to the next class.";
+    const content = (await createStudentReportPdfBuffer(studentReport)).toString("latin1");
+    const decodedText = [...content.matchAll(/<([0-9a-f]{2,})>/gi)]
+        .map(([, value]) => Buffer.from(value, "hex").toString("ascii"))
+        .join("");
+
+    assert.equal((content.match(/\/Type \/Page\b/g) || []).length, 2);
+    assert.match(decodedText, /GRADING CRITERIA/);
+    assert.match(decodedText, /Outstanding understanding of subject content/);
+    assert.match(decodedText, /academic cooperation with fell students/);
+    assert.match(decodedText, /Continue practicing reading each evening/);
+    assert.match(decodedText, /Promoted to the next class/);
 });
 
 test("bulk selection excludes incomplete reports and ZIP contains one correct PDF per selected learner", async () => {
@@ -264,6 +308,8 @@ test("download filenames are safe and existing browser print remains wired", asy
         new URL("../../js/admin-dashboard.js", import.meta.url),
         "utf8"
     );
+    assert.doesNotMatch(dashboard, /English \(compulsory\)/i);
+    assert.doesNotMatch(dashboard, /Selected best five non-English subjects/i);
     assert.match(dashboard, /data-print-confirm/);
     assert.match(dashboard, /window\.print\(\)/);
     assert.match(dashboard, /window\.addEventListener\("afterprint", closeAdminPrintPreview/);

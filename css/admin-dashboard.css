@@ -258,6 +258,25 @@ tbody tr:hover { background: #fbfcf9; }
 .admin-report-signatures { display: flex; justify-content: space-between; gap: 12px; margin-top: 20px; font-size: 10px; }
 .admin-report-incomplete { margin: 14px 0 0; color: #896519; font-size: 11px; font-weight: 700; }
 .report-empty { margin-top: 14px; color: var(--muted); }
+.admin-report-management { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 12px; align-items: end; width: min(960px, 100%); margin: 0 auto 14px; padding: 14px; border: 1px solid #d5ddd5; border-radius: 5px; background: #fff; }
+.admin-report-management-assignment { display: grid; gap: 8px; }
+.admin-report-management label { display: grid; gap: 6px; color: var(--muted); font-size: 11px; font-weight: 700; }
+.admin-report-management .button { min-height: 40px; }
+.admin-report-management textarea { min-height: 74px; resize: vertical; padding: 9px 10px; border: 1px solid #d5ded6; border-radius: 4px; background: #fff; color: var(--ink); font: inherit; }
+.admin-report-document { display: grid; justify-items: center; gap: 18px; width: min(190mm, 100%); }
+.admin-report-second-page { width: min(186mm, 100%); min-height: 273mm; margin: 0 auto; padding: 12mm; border: 1px solid #d5ddd5; background: white; color: #202b25; box-shadow: 0 8px 26px #14271a12; }
+.admin-report-page-identification { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 12px; margin: 14px 0; font-size: 10px; }
+.admin-report-page-identification strong { display: block; color: #5c6a60; font-size: 9px; text-transform: uppercase; }
+.admin-report-criteria-table { table-layout: fixed; }
+.admin-report-criteria-table tr { break-inside: avoid; page-break-inside: avoid; }
+.admin-report-criteria-table th:first-child { width: 23%; }
+.admin-report-criteria-table td { vertical-align: top; line-height: 1.45; }
+.admin-report-criteria-grade { font-weight: 700; }
+.admin-report-criteria-grade small { display: block; margin-top: 4px; color: #5c6a60; font-weight: 400; }
+.admin-report-criteria-comment strong { display: block; margin-bottom: 4px; }
+.admin-report-remarks-box { margin-top: 18px; border: 1px solid #cfd8ce; break-inside: avoid; page-break-inside: avoid; }
+.admin-report-remarks-box h3 { margin: 0; padding: 7px 9px; background: #f0f4ee; color: #354c40; font-size: 11px; letter-spacing: .3px; text-transform: uppercase; }
+.admin-report-remarks-box p { min-height: 22mm; margin: 0; padding: 9px; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .admin-print-preview { position: fixed; inset: 0; z-index: 1000; overflow: auto; padding: 16px; background: #edf1ec; }
 .admin-print-preview-controls { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 16px; width: min(190mm, 100%); margin: 0 auto 16px; padding: 12px; border: 1px solid #d5ddd5; background: white; box-shadow: 0 4px 16px #14271a12; }
 .admin-print-preview-controls > div { display: flex; gap: 8px; }
@@ -272,6 +291,9 @@ body.admin-print-preview-open > .dialog { display: none !important; }
 }
 @media screen and (max-width: 540px) {
     .admin-report-card { min-height: 0; padding: 18px; }
+    .admin-report-second-page { min-height: 0; padding: 18px; }
+    .admin-report-management { grid-template-columns: 1fr; }
+    .admin-report-page-identification { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .admin-report-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .admin-examination-result { grid-template-columns: 1fr; }
     .admin-report-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
@@ -292,11 +314,20 @@ body.admin-print-preview-open > .dialog { display: none !important; }
     .admin-print-preview-controls { display: none !important; }
     .admin-print-area { display: block; width: 100%; padding: 0; }
     .admin-report-card {
-        width: 100%; max-width: none; min-height: 273mm; margin: 0 auto;
+        width: 100%; max-width: none; min-height: 273mm; margin: 0 auto; overflow: visible;
         page-break-after: always; break-after: page; break-inside: avoid;
         page-break-inside: avoid; box-shadow: none;
     }
-    .admin-report-card:last-child { page-break-after: auto; break-after: auto; }
+    .admin-report-document { display: block; width: 100%; }
+    .admin-report-second-page {
+        width: 100%; min-height: 273mm; margin: 0 auto; border: 0;
+        page-break-after: always; break-after: page; break-inside: avoid;
+        page-break-inside: avoid; box-shadow: none;
+    }
+    .admin-report-document:last-child .admin-report-second-page {
+        page-break-after: auto; break-after: auto;
+    }
+    .admin-report-management { display: none !important; }
     .report-info-grid { display: grid; grid-template-columns: 1fr 1fr 1fr !important; }
     .report-summary-row { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr !important; }
     .report-footer-row { display: grid; grid-template-columns: 60% 40% !important; gap: 0; }

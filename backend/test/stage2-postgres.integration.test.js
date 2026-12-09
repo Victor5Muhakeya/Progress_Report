@@ -362,7 +362,8 @@ test("Stage 2 PostgreSQL integration (requires separate authorization and provis
             "010_teacher_password_auth.sql",
             "011_reporting_workflow.sql",
             "012_student_archival.sql",
-            "013_subject_deletion.sql"
+            "013_subject_deletion.sql",
+            "014_student_report_remarks.sql"
         ];
         let previouslyApplied = await withVerifiedClient(
             migrationPool,

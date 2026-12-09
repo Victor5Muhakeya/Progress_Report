@@ -1233,6 +1233,8 @@ test("teacher result entry links global subject assignments to enrolled classes 
     ];
     const marks = new Map();
     const markWrites = [];
+    const teacherRemarkWrites = [];
+    let assignedClassTeacherId = teacherId;
     let myClassesQuery = "";
     let rankQuery = "";
     const pool = {
@@ -1307,6 +1309,14 @@ test("teacher result entry links global subject assignments to enrolled classes 
                         return { rows: [{ id: subjectId, name: "Mathematics" }] };
                     }
                     if (query.startsWith("SELECT students.id, students.full_name")) {
+                        if (query.includes("coalesce(latest_remark.remark")) {
+                            return { rows: students.map((student, index) => ({
+                                id: student.studentId,
+                                fullName: index === 0 ? "Adam" : "Bright",
+                                admissionNumber: `STU-00${index + 1}`,
+                                remark: ""
+                            })) };
+                        }
                         return { rows: students.map((student, index) => ({
                             id: student.studentId,
                             fullName: index === 0 ? "Adam" : "Bright",
@@ -1316,6 +1326,25 @@ test("teacher result entry links global subject assignments to enrolled classes 
                             position: null,
                             remark: null
                         })) };
+                    }
+                    if (query.startsWith('SELECT teacher_profile_id AS "teacherProfileId"')) {
+                        return { rows: [{ teacherProfileId: assignedClassTeacherId }] };
+                    }
+                    if (query.startsWith('SELECT enrollment.academic_year_id AS "academicYearId"')) {
+                        return { rows: [{ academicYearId: yearId }] };
+                    }
+                    if (query.startsWith("SELECT pg_advisory_xact_lock")) {
+                        return { rows: [] };
+                    }
+                    if (query.startsWith('SELECT user_id AS "userId"')) {
+                        return { rows: [{ userId: "teacher-user-id" }] };
+                    }
+                    if (query.startsWith("SELECT coalesce(max(revision), 0)::integer + 1 AS revision")) {
+                        return { rows: [{ revision: 1 }] };
+                    }
+                    if (query.startsWith("INSERT INTO student_report_remarks")) {
+                        teacherRemarkWrites.push({ query, parameters });
+                        return { rows: [{ id: "teacher-remark-id" }] };
                     }
                     if (query.startsWith("SELECT terms.id AS term_id")) {
                         return { rows: [{ term_id: termId, academic_year_id: yearId, is_open: true }] };
@@ -1421,7 +1450,10 @@ test("teacher result entry links global subject assignments to enrolled classes 
             { headers: { Cookie: headers.Cookie } }
         );
         assert.equal(entry.status, 200);
-        assert.equal((await entry.json()).students.length, 2);
+        const entryBody = await entry.json();
+        assert.equal(entryBody.students.length, 2);
+        assert.equal(entryBody.classTeacherRemarks.canEdit, true);
+        assert.equal(entryBody.classTeacherRemarks.students.length, 2);
 
         const analysis = await fetch(
             `${baseUrl}/api/teacher/result-entry?termId=${termId}&classId=${classId}&includeExaminationResults=true`,
@@ -1430,6 +1462,47 @@ test("teacher result entry links global subject assignments to enrolled classes 
         assert.equal(analysis.status, 200);
         const analysisBody = await analysis.json();
         assert.deepEqual(analysisBody.examinationResults.map(item => item.status), ["PASS", "FAIL"]);
+
+        const teacherRemarkResponse = await fetch(
+            `${baseUrl}/api/teacher/class-teacher-remarks/${students[0].studentId}`,
+            {
+                method: "PUT",
+                headers,
+                body: JSON.stringify({
+                    classId,
+                    termId,
+                    remark: "Keep practicing reading."
+                })
+            }
+        );
+        assert.equal(teacherRemarkResponse.status, 200);
+        assert.equal(teacherRemarkWrites.length, 1);
+        assert.equal(teacherRemarkWrites[0].parameters[5], "Keep practicing reading.");
+
+        const missingCsrfRemark = await fetch(
+            `${baseUrl}/api/teacher/class-teacher-remarks/${students[0].studentId}`,
+            {
+                method: "PUT",
+                headers: {
+                    Origin: headers.Origin,
+                    Cookie: headers.Cookie,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({ classId, termId, remark: "No CSRF." })
+            }
+        );
+        assert.equal(missingCsrfRemark.status, 403);
+        assignedClassTeacherId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const unassignedTeacherRemark = await fetch(
+            `${baseUrl}/api/teacher/class-teacher-remarks/${students[0].studentId}`,
+            {
+                method: "PUT",
+                headers,
+                body: JSON.stringify({ classId, termId, remark: "Unauthorized." })
+            }
+        );
+        assert.equal(unassignedTeacherRemark.status, 403);
+        assignedClassTeacherId = teacherId;
 
         const save = async (secondMark, secondRemark = "") => fetch(`${baseUrl}/api/teacher/results`, {
             method: "PUT",
@@ -1502,6 +1575,7 @@ test("teacher result entry links global subject assignments to enrolled classes 
 
 test("admin reports filter by class and build complete and incomplete report cards", async () => {
     const rawAdminToken = "reports-admin-session-token";
+    const rawNonAdminToken = "reports-non-admin-session-token";
     const csrfToken = "reports-admin-csrf-token";
     const yearId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const termId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -1591,10 +1665,13 @@ test("admin reports filter by class and build complete and incomplete report car
             remark: null
         }
     ];
+    const assignmentWrites = [];
+    const principalRemarkWrites = [];
     const pool = {
-        async query(sql) {
+        async query(sql, parameters = []) {
             const query = sql.replace(/\s+/g, " ").trim();
             if (query.startsWith("SELECT s.id")) {
+                const isAdmin = parameters[0] !== hashOpaqueToken(rawNonAdminToken);
                 return { rows: [{
                     id: "reports-session-id",
                     created_at: new Date(Date.now() - 1000),
@@ -1605,18 +1682,21 @@ test("admin reports filter by class and build complete and incomplete report car
                     user_id: "reports-admin-id",
                     email: "admin@example.test",
                     display_name: "Test Admin",
-                    role: "admin",
+                    role: isAdmin ? "admin" : "teacher",
                     is_active: true
                 }] };
             }
             if (query.startsWith("UPDATE auth_sessions SET last_used_at")) {
                 return { rows: [{ id: "reports-session-id" }] };
             }
+            if (query.startsWith("UPDATE auth_sessions SET revoked_at")) {
+                return { rows: [] };
+            }
             throw new Error(`Unexpected admin reports query: ${query}`);
         },
         async connect() {
             return {
-                async query(sql) {
+                async query(sql, parameters = []) {
                     const query = sql.replace(/\s+/g, " ").trim();
                     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(query) ||
                         query.startsWith("SELECT set_config")) return { rows: [] };
@@ -1653,6 +1733,40 @@ test("admin reports filter by class and build complete and incomplete report car
                         ] };
                     }
                     if (query.startsWith("WITH enrolled AS")) return { rows: reportRows };
+                    if (query.startsWith('SELECT classes.id AS "classId"')) {
+                        return parameters[0] === classA
+                            ? { rows: [{ classId: classA, academicYearId: yearId }] }
+                            : { rows: [] };
+                    }
+                    if (query.startsWith("SELECT id FROM teacher_profiles")) {
+                        return { rows: [{ id: "active-teacher-profile" }] };
+                    }
+                    if (query.startsWith('SELECT enrollment.academic_year_id AS "academicYearId"')) {
+                        return { rows: [{ academicYearId: yearId }] };
+                    }
+                    if (query.startsWith("SELECT pg_advisory_xact_lock")) {
+                        return { rows: [] };
+                    }
+                    if (query.startsWith("SELECT coalesce(max(revision), 0)::integer + 1 AS revision")) {
+                        return { rows: [{ revision: 1 }] };
+                    }
+                    if (query.startsWith("INSERT INTO class_teacher_assignments")) {
+                        assignmentWrites.push({ query, parameters });
+                        return { rows: [{ id: "assignment-revision-id" }] };
+                    }
+                    if (query.startsWith("INSERT INTO student_report_remarks")) {
+                        principalRemarkWrites.push({ query, parameters });
+                        return { rows: [{ id: "principal-remark-id" }] };
+                    }
+                    if (query.startsWith("SELECT DISTINCT ON (assignments.class_id)")) {
+                        return { rows: [] };
+                    }
+                    if (query.startsWith('SELECT id AS "teacherProfileId"')) {
+                        return { rows: [] };
+                    }
+                    if (query.startsWith("SELECT DISTINCT ON ( remarks.student_id")) {
+                        return { rows: [] };
+                    }
                     throw new Error(`Unexpected report context query: ${query}`);
                 },
                 release() {}
@@ -1700,6 +1814,85 @@ test("admin reports filter by class and build complete and incomplete report car
         assert.equal(filtered.reports[0].isComplete, false);
         assert.equal(filtered.reports[0].markedSubjectCount, 1);
         assert.equal(filtered.reports[0].examinationStatus, null);
+        assert.equal(body.gradingCriteria.length, 5);
+        assert.equal(body.reports[0].classTeacherRemark, "");
+        assert.equal(body.reports[0].principalRemark, "");
+
+        const assignmentUrl = `${baseUrl}/api/admin/class-teacher-assignments`;
+        const assignmentPayload = {
+            classId: classA,
+            termId,
+            teacherProfileId: "77777777-7777-4777-8777-777777777777"
+        };
+        const unauthenticatedAssignment = await fetch(assignmentUrl, {
+            method: "PUT",
+            headers: {
+                Origin: "http://localhost:5501",
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(assignmentPayload)
+        });
+        assert.equal(unauthenticatedAssignment.status, 401);
+
+        const nonAdminAssignment = await fetch(assignmentUrl, {
+            method: "PUT",
+            headers: {
+                Origin: "http://localhost:5501",
+                Cookie: `eagles_session=${rawNonAdminToken}`,
+                "X-CSRF-Token": csrfToken,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(assignmentPayload)
+        });
+        assert.equal(nonAdminAssignment.status, 401);
+
+        const assignmentHeaders = {
+            Origin: "http://localhost:5501",
+            Cookie: `eagles_session=${rawAdminToken}`,
+            "X-CSRF-Token": csrfToken,
+            "Content-Type": "application/json"
+        };
+        const noCsrfAssignment = await fetch(assignmentUrl, {
+            method: "PUT",
+            headers: {
+                Origin: assignmentHeaders.Origin,
+                Cookie: assignmentHeaders.Cookie,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(assignmentPayload)
+        });
+        assert.equal(noCsrfAssignment.status, 403);
+
+        const assignedTeacher = await fetch(assignmentUrl, {
+            method: "PUT",
+            headers: assignmentHeaders,
+            body: JSON.stringify(assignmentPayload)
+        });
+        assert.equal(assignedTeacher.status, 200);
+        assert.equal(assignmentWrites.length, 1);
+        assert.equal(assignmentWrites[0].parameters[3], assignmentPayload.teacherProfileId);
+
+        const missingClassAssignment = await fetch(assignmentUrl, {
+            method: "PUT",
+            headers: assignmentHeaders,
+            body: JSON.stringify({
+                ...assignmentPayload,
+                classId: classB
+            })
+        });
+        assert.equal(missingClassAssignment.status, 404);
+
+        const principalRemarkResponse = await fetch(
+            `${baseUrl}/api/admin/reports/${reportRows[0].studentId}/${classA}/principal-remarks`,
+            {
+                method: "PUT",
+                headers: assignmentHeaders,
+                body: JSON.stringify({ termId, remark: "Promoted to Form 3." })
+            }
+        );
+        assert.equal(principalRemarkResponse.status, 200);
+        assert.equal(principalRemarkWrites.length, 1);
+        assert.equal(principalRemarkWrites[0].parameters[5], "Promoted to Form 3.");
 
         const downloadHeaders = {
             Origin: "http://localhost:5501",
@@ -1796,6 +1989,19 @@ test("student archival migration preserves records and accepts archived status",
     assert.doesNotMatch(migration, /\b(?:DROP|TRUNCATE|DELETE)\s+(?:TABLE|FROM)\b/i);
 });
 
+test("report remarks migration keeps assignment and remark history append-only", async () => {
+    const migration = await readFile(
+        new URL("../src/db/migrations/014_student_report_remarks.sql", import.meta.url),
+        "utf8"
+    );
+    assert.match(migration, /CREATE TABLE class_teacher_assignments/);
+    assert.match(migration, /CREATE TABLE student_report_remarks/);
+    assert.match(migration, /UNIQUE \(class_id, academic_year_id, term_id, revision\)/);
+    assert.match(migration, /UNIQUE \([\s\S]*student_id, class_id, academic_year_id, term_id, remark_type, revision/);
+    assert.match(migration, /ON DELETE RESTRICT/g);
+    assert.doesNotMatch(migration, /ON DELETE CASCADE|\b(?:DROP|TRUNCATE|DELETE)\s+(?:TABLE|FROM)\b/i);
+});
+
 test("teacher password migration adds a nullable Argon2id hash without destructive SQL", async () => {
     const migration = await readFile(
         new URL("../src/db/migrations/010_teacher_password_auth.sql", import.meta.url),
@@ -1807,11 +2013,15 @@ test("teacher password migration adds a nullable Argon2id hash without destructi
 });
 
 test("teacher pages keep result entry in My Results and avoid browser report storage", async () => {
-    const [dashboard, report, legacyPage, teacherDashboard] = await Promise.all([
+    const [dashboard, report, legacyPage, teacherDashboard, adminDashboard,
+        adminStyles, reportPdf] = await Promise.all([
         readFile(new URL("../../js/teacher-dashboard.js", import.meta.url), "utf8"),
         readFile(new URL("../../js/report.js", import.meta.url), "utf8"),
         readFile(new URL("../../reports.html", import.meta.url), "utf8"),
-        readFile(new URL("../../teacher-dashboard.html", import.meta.url), "utf8")
+        readFile(new URL("../../teacher-dashboard.html", import.meta.url), "utf8"),
+        readFile(new URL("../../js/admin-dashboard.js", import.meta.url), "utf8"),
+        readFile(new URL("../../css/admin-dashboard.css", import.meta.url), "utf8"),
+        readFile(new URL("../src/reporting/pdf.js", import.meta.url), "utf8")
     ]);
     assert.doesNotMatch(dashboard, /DEMO_TEACHER_DATA|2025.?2026/);
     assert.doesNotMatch(report, /localStorage|DEMO|defaults\s*=/i);
@@ -1823,6 +2033,13 @@ test("teacher pages keep result entry in My Results and avoid browser report sto
     assert.match(dashboard, /No results yet for/);
     assert.match(dashboard, /Array\.isArray\(payload\?\.students\)/);
     assert.match(dashboard, /new window\.Chart/);
+    assert.match(dashboard, /data-save-class-teacher-remark/);
+    assert.match(adminDashboard, /data-save-class-teacher-assignment/);
+    assert.match(adminDashboard, /data-save-principal-remark/);
+    assert.match(adminDashboard, /GRADING CRITERIA/);
+    assert.match(adminStyles, /\.admin-report-second-page[\s\S]*break-after: page/);
+    assert.match(adminStyles, /@media print/);
+    assert.match(reportPdf, /drawReportRemarksPage/);
 });
 
 test("teacher setup magic link enables password login and shows the teacher name", async () => {
