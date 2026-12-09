@@ -179,6 +179,11 @@ test("individual downloads are valid A4 PDFs containing the requested student's 
     assert.match(decodedText, /Average Mark/i);
     assert.match(decodedText, /Overall Grade/i);
     assert.match(decodedText, /Overall Position/i);
+    assert.match(decodedText, /OFFICIAL STAMP/i);
+    assert.match(decodedText, /GRADING SCALE/i);
+    assert.match(decodedText, /GradeMarkRemark/i);
+    assert.match(decodedText, /85-100/);
+    assert.match(decodedText, /VERY GOOD/i);
     assert.match(decodedText, /GRADING CRITERIA/i);
     assert.doesNotMatch(decodedText, /English \(compulsory\)/i);
     assert.doesNotMatch(decodedText, /Selected best five non-English subjects/i);

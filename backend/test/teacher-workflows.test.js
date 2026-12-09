@@ -2037,6 +2037,10 @@ test("teacher pages keep result entry in My Results and avoid browser report sto
     assert.match(adminDashboard, /data-save-class-teacher-assignment/);
     assert.match(adminDashboard, /data-save-principal-remark/);
     assert.match(adminDashboard, /GRADING CRITERIA/);
+    assert.match(adminDashboard, /admin-report-grading-scale/);
+    assert.match(adminDashboard, /<th>Grade<\/th><th>Mark<\/th><th>Remark<\/th>/);
+    assert.doesNotMatch(adminDashboard, /\* Provisional - Based on/);
+    assert.match(adminStyles, /\.admin-report-footer-grid \{[^}]*grid-template-columns: 35mm minmax\(0, 1fr\)/);
     assert.match(adminStyles, /\.admin-report-second-page[\s\S]*break-after: page/);
     assert.match(adminStyles, /@media print/);
     assert.match(reportPdf, /drawReportRemarksPage/);
