@@ -17,6 +17,7 @@ This folder contains the Node.js and Express backend. The frontend communicates 
 - Migration 008 adds teacher contact/status fields, period-specific subject assignments, teacher sessions, and teacher-submitted results while preserving legacy class assignments and marks.
 - Migration 009 adds guardian details used by the live administrator student records.
 - Migration 011 moves teacher mark entry to `student_subject_marks`, adds generated grades and tie-aware subject positions, backfills compatible legacy results, creates report summaries, and enables assignment-scoped RLS.
+- Migration 013 adds an administrator-only, subject-scoped DELETE policy for permanent cleanup of subject marks.
 
 ## Local environment
 
@@ -134,7 +135,9 @@ The local provisioning-test role is `eagles_provisioning_test`. The initializer 
 
 The administrator auth API provides password login, server-side sessions, logout, and `GET /api/auth/me`. The protected `GET /api/admin/dashboard/stats` endpoint returns database-backed overview totals, total mark rows, and completed/incomplete report counts. `GET /api/admin/reports` serves the all-student report cards with term, class, subject, and student search filters. Examination outcomes are calculated from submitted results: English must be at least 50 and at least five non-English subjects must each be at least 50; incomplete reports have no final outcome. `POST /api/admin/reports/download` accepts selected student/class pairs and returns an individual PDF or a ZIP of complete reports. Downloads are generated from backend-loaded report data and require the administrator CSRF token. The academic calendar API provides `GET` and `POST /api/admin/academic-years`, `GET` and `POST /api/admin/terms`, and `PATCH /api/admin/academic-years/:id/active` and `/api/admin/terms/:id/active`.
 
-The backend uses PDFKit to generate A4 PDFs and yazl to stream bulk PDF archives. No database migration or production configuration change is required for these features.
+The Admin Subjects view lists active and inactive subjects. `GET /api/admin/subjects/:id/deletion-impact` reports subject-specific dependent-record counts; `DELETE /api/admin/subjects/:id` permanently removes that subject's saved marks, legacy results, teacher assignments, curriculum offerings, and affected aggregate report-summary caches in one administrator-authenticated, CSRF-protected transaction. The transaction records the actor, subject identity, deletion time, and counts in `audit_logs`. Permanent subject cleanup requires migration `013_subject_deletion.sql`; it has not been applied to any database.
+
+The backend uses PDFKit to generate A4 PDFs and yazl to stream bulk PDF archives. These report-download features do not require a database migration or production configuration change.
 
 The admin Teachers view uses `GET /api/admin/teachers`, `GET /api/admin/subjects`, `POST /api/admin/teachers`, and `POST /api/admin/teachers/:id/resend-invite`. Creating a teacher requires an active academic year and open term; the request creates a teacher profile and subject assignments in one transaction, then asks Supabase Auth to send an invitation using the `/set-password.html` redirect. The setup page accepts either Supabase's returned access token or an invite `token_hash` (which the backend exchanges with Supabase Auth). Verification diagnostics log URL parameter names and success/status metadata only; token values are never logged. Configure SMTP and the invitation template in Supabase Auth, and allow the exact localhost and deployed callback URLs listed above under URL Configuration > Redirect URLs. Email delivery failures are logged with the provider's error and do not roll back the teacher record. Requests that create or change records require the administrator session's CSRF token.
 
@@ -231,6 +234,8 @@ Migration `007_academic_calendar_records.sql` adds timestamps and normalized uni
 Migration `008_teacher_workflows.sql` is prepared but has not been applied. It backfills teacher names, email, and active status from existing teacher/user rows and fails closed if a profile has a blank name. It preserves existing class-based assignment and mark records while allowing new period-only assignments. Review the migration and confirm the intended database and backup before applying it; teacher APIs require migration 008.
 
 Migration `011_reporting_workflow.sql` is prepared but has not been applied. It changes the canonical mark key to include class, backfills compatible legacy results, adds generated grades/positions and report-summary storage, and enables forced RLS policies. Review legacy duplicates and confirm the intended database, non-superuser runtime role, and backup before applying it; the new My Results and Admin Reports views require migration 011.
+
+Migration `013_subject_deletion.sql` adds the narrowly scoped forced-RLS policy required to delete marks for one explicitly selected subject. Apply it through the reviewed migration procedure before enabling permanent subject cleanup; it does not add cascading foreign keys or change existing records.
 
 Unit tests do not connect to a database, execute migrations, or contact Supabase; Supabase Auth requests are stubbed in tests. Do not execute migrations against production or a persistent development database without a separately reviewed, explicitly authorized migration procedure and verified backup. No subject-to-form offerings or user-role backfills are guessed by migration 002.
 

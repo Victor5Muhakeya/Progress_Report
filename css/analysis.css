@@ -35,6 +35,9 @@
         .filter { display: grid; gap: 5px; }
         .filter label { color: #52665c; font-size: 13px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; }
         .filter select { min-width: 260px; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--ink); font-size: 15px; }
+        .print-button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 4px; background: var(--green); color: #fffefa; font-weight: 700; }
+        .print-button:hover { background: #193b34; }
+        .print-details { display: none; }
         .overview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
         .overview-card, .grade-card, .panel { border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
         .overview-card { padding: 19px 21px; }
@@ -92,4 +95,45 @@
             .grade-grid { grid-template-columns: repeat(3, 1fr); }
             .panel { padding: 15px; }
             .donut-layout { grid-template-columns: minmax(130px, 1fr) minmax(80px, .7fr); }
+        }
+        @page { size: A4 landscape; margin: 12mm; }
+        @media print {
+            :root { background: #fff; color: #19332f; }
+            body { min-width: 0; background: #fff; font-size: 10pt; }
+            .topbar { position: static; min-height: 0; padding: 0 0 8mm; background: #fff; color: #193b34; }
+            .brand-logo { border-color: #dce4dc; }
+            .brand-name { font-size: 18pt; }
+            .back-link, .filters, .print-button, .notice { display: none !important; }
+            main { width: auto; max-width: none; margin: 0; padding: 0; }
+            .heading-row { align-items: flex-start; margin-bottom: 5mm; }
+            h1 { font-size: 22pt; }
+            .subtitle { margin-top: 2mm; font-size: 10pt; }
+            .print-details { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3mm; margin: 0 0 5mm; padding: 3mm; border: 1px solid #dce4dc; }
+            .print-details div { display: grid; gap: 1mm; }
+            .print-details span { color: #52665c; font-size: 8pt; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; }
+            .print-details strong { font-size: 10pt; }
+            .overview { gap: 3mm; margin-bottom: 3mm; }
+            .overview-card, .grade-card, .panel { background: #fff; break-inside: avoid; page-break-inside: avoid; }
+            .overview-card { padding: 3mm; }
+            .overview-value { margin-top: 1mm; font-size: 18pt; }
+            .grade-heading { margin-bottom: 2mm; }
+            .grade-grid { gap: 2mm; margin-bottom: 4mm; }
+            .grade-card { padding: 2mm 3mm; }
+            .grade-count { margin-top: 1mm; font-size: 15pt; }
+            .charts { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 3mm; margin-bottom: 4mm; }
+            .panel { padding: 3mm; }
+            .panel h2 { font-size: 12pt; }
+            .panel-note { margin: 1mm 0 2mm; font-size: 9pt; }
+            .chart-wrap { min-height: 0; }
+            .donut-layout { min-height: 0; }
+            .table-panel { overflow: visible; }
+            #learnerResultsSection { display: none !important; }
+            .table-heading { padding: 3mm 3mm 2mm; }
+            .table-wrap { overflow: visible; }
+            th, td { padding: 2mm; font-size: 8pt; }
+            th { background: #f1f5f0; }
+            thead { display: table-header-group; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
+            .footnote { margin-top: 3mm; font-size: 8pt; }
+            * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         }

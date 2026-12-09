@@ -109,6 +109,7 @@ tbody tr:hover { background: #fbfcf9; }
 .delete-action:hover { border-color: #d98e81; background: #faeae6; }
 .button-danger { background: #a24435; color: white; }
 .button-danger:hover { background: #82382d; }
+.subject-delete-button { min-height: 29px; padding: 5px 9px; font-size: 10px; }
 .empty-state { padding: 34px 16px; color: var(--muted); text-align: center; }
 .empty-state strong { display: block; margin-bottom: 5px; color: var(--ink); font-size: 13px; }
 .pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-top: 1px solid #edf0eb; color: var(--muted); font-size: 10px; }

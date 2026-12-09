@@ -21,6 +21,7 @@
             <div>
                 <h1>Class performance</h1>
                 <p class="subtitle" id="classSubtitle">Review subject averages and class grade outcomes.</p>
+                <button class="print-button" id="printAnalysisButton" type="button">Print Class Analysis</button>
             </div>
             <div class="filters">
                 <div class="filter"><label for="yearSelect">Academic year</label><select id="yearSelect" aria-label="Filter by academic year"></select></div>
@@ -28,6 +29,13 @@
                 <div class="filter"><label for="classSelect">Class</label><select id="classSelect" aria-label="Filter by class"></select></div>
                 <div class="filter"><label for="subjectSelect">Subject</label><select id="subjectSelect" aria-label="Filter by subject"></select></div>
             </div>
+        </div>
+        <div class="print-details" aria-label="Report details">
+            <div><span>Class</span><strong id="printClass">All classes</strong></div>
+            <div><span>Academic year</span><strong id="printYear">All academic years</strong></div>
+            <div><span>Term</span><strong id="printTerm">All terms</strong></div>
+            <div><span>Subject</span><strong id="printSubject">All subjects</strong></div>
+            <div><span>Print date</span><strong id="printDate"></strong></div>
         </div>
         <p class="notice" id="analysisNotice" role="status" hidden></p>
         <div class="overview" aria-label="Class overview">
@@ -59,7 +67,7 @@
                 </div>
             </section>
         </div>
-        <section class="panel table-panel" aria-labelledby="learnersHeading">
+        <section class="panel table-panel" id="learnerResultsSection" aria-labelledby="learnersHeading">
             <div class="table-heading"><h2 id="learnersHeading">Learner results</h2></div>
             <div class="table-wrap">
                 <table>

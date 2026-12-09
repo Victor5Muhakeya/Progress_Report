@@ -100,6 +100,7 @@ const periodIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const teacherIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const studentIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const classIdParamsSchema = z.object({ id: z.uuid() }).strict();
+const subjectIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const teacherSubjectsSchema = z.object({
     subjectIds: z.array(z.uuid()).min(1).max(100)
         .refine(ids => new Set(ids).size === ids.length, {
@@ -125,6 +126,61 @@ const uniquePeriodIndexes = new Set([
     "terms_academic_year_name_normalized_uq",
     "terms_academic_year_id_name_key"
 ]);
+
+function subjectSummaryImpactPredicate(subjectIdExpression) {
+    return `
+        EXISTS (
+            SELECT 1
+            FROM student_subject_marks AS marks
+            WHERE marks.subject_id = ${subjectIdExpression}
+              AND marks.student_id = summaries.student_id
+              AND marks.class_id = summaries.class_id
+              AND marks.academic_year_id = summaries.academic_year_id
+              AND marks.term_id = summaries.term_id
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM teacher_subject_results AS saved
+            JOIN student_class_assignments AS enrollment
+              ON enrollment.student_id = saved.student_id
+             AND enrollment.class_id = summaries.class_id
+             AND enrollment.academic_year_id = summaries.academic_year_id
+            WHERE saved.subject_id = ${subjectIdExpression}
+              AND saved.student_id = summaries.student_id
+              AND saved.academic_year_id = summaries.academic_year_id
+              AND saved.term_id = summaries.term_id
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM teacher_subject_assignments AS assignments
+            WHERE assignments.subject_id = ${subjectIdExpression}
+              AND assignments.academic_year_id = summaries.academic_year_id
+              AND assignments.term_id = summaries.term_id
+              AND assignments.is_active
+              AND (assignments.class_id IS NULL OR
+                   assignments.class_id = summaries.class_id)
+        )
+    `;
+}
+
+const subjectDeletionImpactQuery = `
+    SELECT subjects.id, subjects.name, subjects.code,
+           subjects.is_active AS "isActive",
+           (SELECT count(*)::integer FROM student_subject_marks AS marks
+            WHERE marks.subject_id = subjects.id) AS "studentSubjectMarks",
+           (SELECT count(*)::integer FROM teacher_subject_results AS saved
+            WHERE saved.subject_id = subjects.id) AS "teacherSubjectResults",
+           (SELECT count(*)::integer FROM teacher_subject_assignments AS assignments
+            WHERE assignments.subject_id = subjects.id) AS "teacherSubjectAssignments",
+           (SELECT count(*)::integer FROM subject_form_offerings AS offerings
+            WHERE offerings.subject_id = subjects.id) AS "subjectFormOfferings",
+           (SELECT count(*)::integer
+            FROM student_term_report_summaries AS summaries
+            WHERE ${subjectSummaryImpactPredicate("subjects.id")}
+           ) AS "studentTermReportSummaries"
+    FROM subjects
+    WHERE subjects.id = $1
+`;
 
 function respondWithPeriodConflict(error, response) {
     if (error?.code === "23505" && uniquePeriodIndexes.has(error.constraint)) {
@@ -609,24 +665,146 @@ export function createAdminRouter({
         });
     });
 
-    router.get("/subjects", authenticate, async (request, response) => {
-        const { rows } = await poolProvider().query(`
-            SELECT subjects.id, subjects.name, subjects.code,
-                   coalesce(
-                       json_agg(offerings.form_number ORDER BY offerings.form_number)
-                           FILTER (WHERE offerings.form_number IS NOT NULL),
-                       '[]'::json
-                   ) AS forms,
-                   subjects.is_active AS "isActive"
-            FROM subjects
-            LEFT JOIN subject_form_offerings AS offerings
-                ON offerings.subject_id = subjects.id
-            WHERE subjects.is_active
-            GROUP BY subjects.id
-            ORDER BY subjects.name
-        `);
-        return response.json({ subjects: rows });
-    });
+    router.get("/subjects", authenticate,
+        validateRequest({ query: classesQuerySchema }),
+        async (request, response) => {
+            const includeInactive = request.validated.query.includeInactive === "true";
+            const { rows } = await poolProvider().query(`
+                SELECT subjects.id, subjects.name, subjects.code,
+                       coalesce(
+                           json_agg(offerings.form_number ORDER BY offerings.form_number)
+                               FILTER (WHERE offerings.form_number IS NOT NULL),
+                           '[]'::json
+                       ) AS forms,
+                       subjects.is_active AS "isActive"
+                FROM subjects
+                LEFT JOIN subject_form_offerings AS offerings
+                    ON offerings.subject_id = subjects.id
+                WHERE subjects.is_active OR $1::boolean
+                GROUP BY subjects.id
+                ORDER BY subjects.name
+            `, [includeInactive]);
+            return response.json({ subjects: rows });
+        }
+    );
+
+    router.get("/subjects/:id/deletion-impact", authenticate,
+        validateRequest({ params: subjectIdParamsSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const { rows } = await withRequestContext(
+                poolProvider(),
+                { role: "admin" },
+                client => client.query(subjectDeletionImpactQuery, [id])
+            );
+            const subject = rows[0];
+            if (!subject) return response.status(404).json({ error: "Subject not found." });
+            const {
+                id: subjectId, name, code, isActive,
+                ...counts
+            } = subject;
+            return response.json({
+                subject: { id: subjectId, name, code, isActive },
+                counts
+            });
+        }
+    );
+
+    router.delete("/subjects/:id", authenticate, requireCsrf,
+        validateRequest({ params: subjectIdParamsSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            try {
+                const deleted = await withRequestContext(
+                    poolProvider(),
+                    { role: "admin" },
+                    async client => {
+                        const { rows: subjectRows } = await client.query(`
+                            SELECT id, name, code
+                            FROM subjects
+                            WHERE id = $1
+                            FOR UPDATE
+                        `, [id]);
+                        const subject = subjectRows[0];
+                        if (!subject) return undefined;
+
+                        await client.query(
+                            "SELECT set_config('app.subject_delete_id', $1, true)",
+                            [id]
+                        );
+                        const { rowCount: studentTermReportSummaries } = await client.query(`
+                            DELETE FROM student_term_report_summaries AS summaries
+                            WHERE ${subjectSummaryImpactPredicate("$1")}
+                        `, [id]);
+                        const { rowCount: studentSubjectMarks } = await client.query(`
+                            DELETE FROM student_subject_marks
+                            WHERE subject_id = $1
+                        `, [id]);
+                        const { rowCount: teacherSubjectResults } = await client.query(`
+                            DELETE FROM teacher_subject_results
+                            WHERE subject_id = $1
+                        `, [id]);
+                        const { rowCount: teacherSubjectAssignments } = await client.query(`
+                            DELETE FROM teacher_subject_assignments
+                            WHERE subject_id = $1
+                        `, [id]);
+                        const { rowCount: subjectFormOfferings } = await client.query(`
+                            DELETE FROM subject_form_offerings
+                            WHERE subject_id = $1
+                        `, [id]);
+                        const { rows: deletedSubjects } = await client.query(`
+                            DELETE FROM subjects
+                            WHERE id = $1
+                            RETURNING id
+                        `, [id]);
+                        if (!deletedSubjects[0]) {
+                            const error = new Error("Subject could not be deleted.");
+                            error.status = 409;
+                            throw error;
+                        }
+
+                        const deletedCounts = {
+                            studentSubjectMarks,
+                            teacherSubjectResults,
+                            teacherSubjectAssignments,
+                            subjectFormOfferings,
+                            studentTermReportSummaries
+                        };
+                        const { rows: auditRows } = await client.query(`
+                            INSERT INTO audit_logs
+                                (actor_user_id, action, entity_type, entity_id, details, created_at)
+                            VALUES ($1, 'permanent_delete', 'subject', $2, $3::jsonb, now())
+                            RETURNING created_at AS "deletedAt"
+                        `, [
+                            request.auth.userId,
+                            id,
+                            JSON.stringify({
+                                subject: { id, name: subject.name, code: subject.code },
+                                deletedCounts
+                            })
+                        ]);
+                        if (!auditRows[0]) {
+                            throw new Error("Subject deletion audit record was not created.");
+                        }
+                        return {
+                            subject: { id, name: subject.name, code: subject.code },
+                            deletedAt: auditRows[0].deletedAt,
+                            deletedCounts
+                        };
+                    }
+                );
+                if (!deleted) return response.status(404).json({ error: "Subject not found." });
+                return response.json(deleted);
+            } catch (error) {
+                if (error?.code === "23503") {
+                    return response.status(409).json({
+                        error: `Deletion was rolled back because a foreign-key dependency in ${error.table || "an unmanaged table"} blocked removal${error.constraint ? ` (${error.constraint})` : ""}. No data was deleted.`
+                    });
+                }
+                throw error;
+            }
+        }
+    );
 
     router.post("/subjects", authenticate, requireCsrf,
         validateRequest({ body: createSubjectSchema }),
