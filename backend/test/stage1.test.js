@@ -350,7 +350,11 @@ test("Stage 2 integration safety, marker verification, and lock contract are doc
     assert.match(stage2IntegrationTest, /verifyConnectedStage2Identity/);
     assert.match(stage2IntegrationTest, /withRollbackTransaction/);
     assert.match(stage2IntegrationTest, /pg_advisory_xact_lock/);
-    assert.doesNotMatch(stage2IntegrationTest, /\b(?:DROP SCHEMA|TRUNCATE|DELETE FROM)\b/i);
+    assert.doesNotMatch(stage2IntegrationTest, /\b(?:DROP SCHEMA|TRUNCATE)\b/i);
+    assert.doesNotMatch(
+        stage2IntegrationTest,
+        /\bDELETE FROM\s+[A-Za-z_][\w.]*\s*(?:;|["'`])/i
+    );
     assert.match(policyHelper, /current_setting\('server_version_num'\)/);
     assert.match(policyHelper, /identity\.identity_marker !== identityMarker/);
     assert.match(policyHelper, /LOCALAPPDATA/);

@@ -2111,11 +2111,12 @@ test("single login form tries the unchanged admin login before teacher password 
 });
 
 test("admin and performance pages use live APIs without demo persistence", async () => {
-    const [dashboard, analysis, html, analysisHtml] = await Promise.all([
+    const [dashboard, analysis, html, analysisHtml, analysisCss] = await Promise.all([
         readFile(new URL("../../js/admin-dashboard.js", import.meta.url), "utf8"),
         readFile(new URL("../../js/analysis.js", import.meta.url), "utf8"),
         readFile(new URL("../../admin-dashboard.html", import.meta.url), "utf8"),
-        readFile(new URL("../../analysis.html", import.meta.url), "utf8")
+        readFile(new URL("../../analysis.html", import.meta.url), "utf8"),
+        readFile(new URL("../../css/analysis.css", import.meta.url), "utf8")
     ]);
     assert.match(dashboard, /window\.EaglesAuth\.(students|classes|adminClasses|subjects|dashboardStats)/);
     assert.match(analysis, /window\.EaglesPerformance\.load/);
@@ -2125,6 +2126,11 @@ test("admin and performance pages use live APIs without demo persistence", async
     assert.match(html, /js\/performance-client\.js/);
     assert.match(analysisHtml, /name="eagles-api-base"/);
     assert.match(analysisHtml, /js\/performance-client\.js/);
+    assert.match(analysisHtml, /id="printAnalysisButton"[^>]*>Print Class Analysis/);
+    assert.match(analysis, /function printAnalysis\(\)[\s\S]*window\.print\(\)/);
+    assert.match(analysis, /printDate[\s\S]*dateStyle: "long"/);
+    assert.match(analysisCss, /@page\s*\{\s*size:\s*A4 landscape/);
+    assert.match(analysisCss, /@media print\s*\{[\s\S]*\.filters[\s\S]*\.print-button/);
     assert.doesNotMatch(dashboard, /AdminData|localStorage|DEMO|demo records/i);
     assert.doesNotMatch(analysis, /localStorage|sessionStorage|DEMO|sample data/i);
     assert.doesNotMatch(html, /admin-data\.js|DEMO RECORDS|Reset demo data/);

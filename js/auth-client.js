@@ -262,6 +262,49 @@
             }
             return body.subjects;
         },
+        async adminSubjects() {
+            const { response, body } = await request("/admin/subjects?includeInactive=true");
+            if (!response.ok) throw new Error(body?.error || "Subjects could not be loaded.");
+            if (!Array.isArray(body?.subjects)) {
+                console.error("Unexpected subject catalogue API response:", body);
+                throw new Error("Subjects could not be loaded because the API response was invalid.");
+            }
+            return body.subjects;
+        },
+        async subjectDeletionImpact(id) {
+            const { response, body } = await request(
+                `/admin/subjects/${encodeURIComponent(id)}/deletion-impact`
+            );
+            if (!response.ok) throw new Error(body?.error || "Subject deletion details could not be loaded.");
+            const countKeys = [
+                "studentSubjectMarks",
+                "teacherSubjectResults",
+                "teacherSubjectAssignments",
+                "subjectFormOfferings",
+                "studentTermReportSummaries"
+            ];
+            if (body?.subject?.id !== id || !body.subject.name ||
+                !countKeys.every(key => Number.isSafeInteger(body.counts?.[key]) &&
+                    body.counts[key] >= 0)) {
+                console.error("Unexpected subject deletion-impact API response:", body);
+                throw new Error("Subject deletion details could not be loaded because the API response was invalid.");
+            }
+            return body;
+        },
+        async deleteSubject(id) {
+            const { response, body } = await request(`/admin/subjects/${encodeURIComponent(id)}`, {
+                method: "DELETE"
+            });
+            if (!response.ok) throw new Error(body?.error || "Subject could not be deleted.");
+            if (body?.subject?.id !== id || !body.subject.name ||
+                !body.deletedAt || !body.deletedCounts ||
+                !Object.values(body.deletedCounts).every(count =>
+                    Number.isSafeInteger(count) && count >= 0)) {
+                console.error("Unexpected subject deletion API response:", body);
+                throw new Error("Subject could not be deleted because the API response was invalid.");
+            }
+            return body;
+        },
         async createSubject(subject) {
             const { response, body } = await request("/admin/subjects", {
                 method: "POST",

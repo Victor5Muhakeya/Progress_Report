@@ -14,10 +14,10 @@ Sections 8–17 preserve historical infrastructure-review findings and roadmap n
 
 | Surface | File | Responsibility |
 |---|---|---|
-| Administrator dashboard | `admin-dashboard.html`, `css/admin-dashboard.css`, `js/admin-dashboard.js` | Database-backed teachers, students, classes, subjects, academic periods, dashboard statistics, and performance |
+| Administrator dashboard | `admin-dashboard.html`, `css/admin-dashboard.css`, `js/admin-dashboard.js` | Database-backed administration, including confirmed permanent subject cleanup |
 | Teacher dashboard | `teacher-dashboard.html`, `css/teacher-dashboard.css`, `js/teacher-dashboard.js` | Authenticated teacher profile, assignments, classes, subjects, and submission progress |
 | Report editor | `reports.html`, `css/report.css`, `js/report.js` | Report fields, live preview, print layout, and API-backed subject results |
-| Class analysis | `analysis.html`, `css/analysis.css`, `js/analysis.js`, `js/performance-client.js` | API-backed period/class/subject filtering, grade counts, charts, and learner results |
+| Class analysis | `analysis.html`, `css/analysis.css`, `js/analysis.js`, `js/performance-client.js` | API-backed class analysis and class-level printing; learner results remain screen-only |
 
 There is no `index.html` in the current worktree. Entry pages must be opened or linked directly.
 
@@ -31,13 +31,14 @@ There is no `index.html` in the current worktree. Entry pages must be opened or 
 | PostgreSQL pool | `backend/src/config/database.js` | Verified-TLS pool and bounded connection/query settings |
 | Health route | `backend/src/routes/health.js` | Application health and optional `SELECT 1` database check |
 | Administrator auth route | `backend/src/routes/auth.js` | Login, logout, and authenticated `/api/auth/me` identity |
-| Administrator data route | `backend/src/routes/admin.js` | Authenticated classes, subjects, students, teachers, dashboard statistics, and performance data |
+| Administrator data route | `backend/src/routes/admin.js` | Authenticated administration, including transactional subject deletion and audit logging |
 | Validation middleware | `backend/src/middleware/request-validation.js` | Zod-safe parsing and 400 responses |
 | Error middleware | `backend/src/middleware/error-handler.js` | 404 and generic/error JSON responses |
 | Migration runner | `backend/scripts/migrate.js` | Transactional advisory-lock migration, ordered SQL files, and migration ledger |
 | SQL schema | `backend/src/db/migrations/001_initial_schema.sql` | Core users, school, academic, enrollment, mark, OTP, and audit model |
 | SQL hardening | `backend/src/db/migrations/002_integrity_and_auth_foundation.sql` | Teacher identity constraints, staff/subject codes, subject offerings, and session foundation |
 | Authentication foundation | `backend/src/db/migrations/003_auth_security.sql` | CSRF session hashes, login rate-limit buckets, and administrator password constraint |
+| Subject deletion policy | `backend/src/db/migrations/013_subject_deletion.sql` | Restricts administrator mark deletion to the selected subject within its transaction |
 
 The backend package requires Node.js 20+, uses Express 5, CORS, Helmet, PostgreSQL `pg`, Zod, and dotenv.
 

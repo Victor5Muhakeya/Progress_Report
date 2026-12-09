@@ -144,11 +144,69 @@
         deleteDialog.showModal();
     }
 
+    function openSubjectDeleteConfirmation(subject, counts) {
+        document.getElementById("deleteDialogTitle").textContent =
+            `Permanently delete ${subject.name}?`;
+        document.getElementById("deleteDialogMessage").textContent =
+            "This cannot be undone. Associated marks, teacher assignments, subject results, curriculum offerings, and affected cached report summaries will also be permanently deleted.";
+        const entries = [
+            ["Saved student marks", counts.studentSubjectMarks],
+            ["Legacy teacher results", counts.teacherSubjectResults],
+            ["Teacher-subject assignments", counts.teacherSubjectAssignments],
+            ["Curriculum form offerings", counts.subjectFormOfferings],
+            ["Affected cached report summaries", counts.studentTermReportSummaries]
+        ];
+        const list = document.getElementById("deleteDialogCounts");
+        list.replaceChildren();
+        entries.forEach(([label, count]) => {
+            const item = document.createElement("li");
+            item.textContent = `${label}: ${Number(count || 0)}`;
+            list.appendChild(item);
+        });
+        const confirmButton = document.getElementById("confirmDeleteAction");
+        confirmButton.dataset.deleteType = "subject";
+        confirmButton.dataset.deleteId = subject.id;
+        confirmButton.dataset.deleteAction = "delete";
+        confirmButton.textContent = "Delete permanently";
+        confirmButton.classList.add("button-danger");
+        confirmButton.classList.remove("button-primary");
+        deleteDialog.showModal();
+    }
+
     async function performDeleteAction(button) {
         const { deleteType: type, deleteId: id, deleteAction: action } = button.dataset;
+        const originalLabel = button.textContent;
         button.disabled = true;
+        if (type === "subject") button.textContent = "Deleting…";
         try {
-            if (type === "teacher") {
+            if (type === "subject") {
+                const result = await window.EaglesAuth.deleteSubject(id);
+                subjectRecordsLoaded = false;
+                subjectRecordsError = null;
+                let subjectRefreshError = null;
+                let statsRefreshError = null;
+                try {
+                    await loadSubjects();
+                } catch (error) {
+                    subjectRecordsError = error;
+                    subjectRefreshError = error;
+                }
+                try {
+                    await refreshDashboardStats();
+                } catch (error) {
+                    statsRefreshError = error;
+                }
+                if (activeView === "subjects") renderSubjects();
+                if (deleteDialog.open) deleteDialog.close();
+                const name = result.subject?.name || "Subject";
+                if (subjectRefreshError) {
+                    showToast(`${name} was permanently deleted, but the subject list could not be refreshed: ${subjectRefreshError.message}`);
+                } else if (statsRefreshError) {
+                    showToast(`${name} was permanently deleted, but dashboard statistics could not be refreshed: ${statsRefreshError.message}`);
+                } else {
+                    showToast(`${name} was permanently deleted.`);
+                }
+            } else if (type === "teacher") {
                 if (action === "deactivate") await window.EaglesAuth.setTeacherActive(id, false);
                 else await window.EaglesAuth.deleteTeacher(id);
                 teacherRecordsLoaded = false;
@@ -181,13 +239,14 @@
             if (type === "teacher") {
                 teacherRecordsLoaded = false;
                 loadTeacherRecords();
-            } else {
+            } else if (type === "student") {
                 studentRecordsLoaded = false;
                 studentRecordsError = null;
                 renderStudents();
             }
         } finally {
             button.disabled = false;
+            if (type === "subject") button.textContent = originalLabel;
         }
     }
 
@@ -847,7 +906,7 @@
     let subjectRecordsError = null;
 
     async function loadSubjects() {
-        subjectRecords = await window.EaglesAuth.subjects();
+        subjectRecords = await window.EaglesAuth.adminSubjects();
         subjectRecordsLoaded = true;
         subjectRecordsError = null;
     }
@@ -874,14 +933,15 @@
             <td><span class="primary-cell">${esc(subject.name)}</span></td>
             <td>${esc(subject.code || "—")}</td>
             <td>${esc((subject.forms || []).map(number => `F${number}`).join(", ") || "—")}</td>
-            <td><span class="status-pill active">Active</span></td>
+            <td><span class="status-pill ${subject.isActive ? "active" : "inactive"}">${subject.isActive ? "Active" : "Inactive"}</span></td>
+            <td><button class="button button-danger subject-delete-button" type="button" data-subject-delete="${esc(subject.id)}">Delete</button></td>
         </tr>`).join("");
         content.innerHTML = `${heading("subjects")}
             <section class="panel">
                 <div class="panel-heading"><div><h2>Subject catalogue</h2><p>Active subjects are available for teacher assignments.</p></div><button class="button button-primary" type="button" data-subject-add>Add subject</button></div>
                 <div class="table-card"><div class="table-scroll"><table>
-                    <thead><tr><th>Subject</th><th>Code</th><th>Forms</th><th>Status</th></tr></thead>
-                    <tbody>${rows || `<tr><td class="empty-state" colspan="4">No active subjects yet.</td></tr>`}</tbody>
+                    <thead><tr><th>Subject</th><th>Code</th><th>Forms</th><th>Status</th><th>Actions</th></tr></thead>
+                    <tbody>${rows || `<tr><td class="empty-state" colspan="5">No subjects yet. Add a subject to get started.</td></tr>`}</tbody>
                 </table></div></div>
             </section>`;
     }
@@ -1903,6 +1963,23 @@
         const addSubject = event.target.closest("[data-subject-add]");
         if (addSubject) {
             openForm("subject");
+            return;
+        }
+        const deleteSubject = event.target.closest("[data-subject-delete]");
+        if (deleteSubject) {
+            const subject = subjectRecords.find(record =>
+                record.id === deleteSubject.dataset.subjectDelete);
+            if (!subject) return;
+            const originalLabel = deleteSubject.textContent;
+            deleteSubject.disabled = true;
+            deleteSubject.textContent = "Checking…";
+            window.EaglesAuth.subjectDeletionImpact(subject.id)
+                .then(impact => openSubjectDeleteConfirmation(subject, impact.counts))
+                .catch(error => showToast(error.message || "Subject deletion details could not be loaded."))
+                .finally(() => {
+                    deleteSubject.disabled = false;
+                    deleteSubject.textContent = originalLabel;
+                });
             return;
         }
         const retrySubjects = event.target.closest("[data-subject-retry]");

@@ -10,6 +10,7 @@
     const gradeGrid = document.getElementById("gradeGrid");
     const learnerRows = document.getElementById("learnerRows");
     const notice = document.getElementById("analysisNotice");
+    const printButton = document.getElementById("printAnalysisButton");
     let options = null;
     let requestId = 0;
 
@@ -133,6 +134,20 @@
         select.replaceChildren(new Option(allLabel, ""));
         items.forEach(item => select.add(new Option(labelFor(item), valueFor(item))));
         if ([...select.options].some(option => option.value === previous)) select.value = previous;
+    }
+
+    function selectedLabel(select, allLabel) {
+        return select.value ? select.selectedOptions[0].textContent : allLabel;
+    }
+
+    function printAnalysis() {
+        document.getElementById("printClass").textContent = selectedLabel(classSelect, "All classes");
+        document.getElementById("printYear").textContent = selectedLabel(yearSelect, "All academic years");
+        document.getElementById("printTerm").textContent = selectedLabel(termSelect, "All terms");
+        document.getElementById("printSubject").textContent = selectedLabel(subjectSelect, "All subjects");
+        document.getElementById("printDate").textContent =
+            new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(new Date());
+        window.print();
     }
 
     function updateTermOptions() {
@@ -349,6 +364,7 @@
             });
             [termSelect, classSelect, subjectSelect].forEach(select =>
                 select.addEventListener("change", refresh));
+            printButton.addEventListener("click", printAnalysis);
             await refresh();
         } catch (error) {
             notice.textContent = error.message || "Performance analysis could not be loaded.";
