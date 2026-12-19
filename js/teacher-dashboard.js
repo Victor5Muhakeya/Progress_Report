@@ -7,6 +7,7 @@
         classes: "My Classes",
         subjects: "My Subjects",
         students: "My Students",
+        reports: "My Class Reports",
         results: "My Results",
         logout: "Logout"
     };
@@ -68,6 +69,13 @@
         error: "",
         requestId: 0,
         charts: []
+    };
+    const reportView = {
+        classId: "",
+        reports: [],
+        loading: false,
+        error: "",
+        loadedFor: ""
     };
     let activeView = "overview";
     let resultEntryRequest = 0;
@@ -169,6 +177,103 @@
                 <thead><tr><th>Student</th><th>Admission number</th><th>Class</th></tr></thead>
                 <tbody>${rows || '<tr><td class="empty-state" colspan="3">No students are enrolled in your assigned classes.</td></tr>'}</tbody>
             </table></div></div>`;
+    }
+
+    function renderTeacherReports() {
+        const assignedClasses = data.classes.filter(item => item.isClassTeacher);
+        const classId = reportView.classId || assignedClasses[0]?.id || "";
+        const classOptions = assignedClasses.map(item => `
+            <option value="${escapeHtml(item.id)}" ${classId === item.id ? "selected" : ""}>
+                ${escapeHtml(`${item.name}${item.stream ? ` · ${item.stream}` : ""}`)}
+            </option>`).join("");
+        const reports = reportView.reports.map(report => `
+            <article class="panel teacher-progress-report">
+                <header class="teacher-progress-report-heading">
+                    <div><h2>${escapeHtml(report.studentName)}</h2>
+                        <p>${escapeHtml(report.admissionNumber)} · ${escapeHtml(report.className)}${report.stream ? ` · ${escapeHtml(report.stream)}` : ""}</p></div>
+                    <span class="status-pill ${report.isComplete ? "complete" : "in-progress"}">
+                        ${report.isComplete ? "Complete" : `Incomplete · ${report.markedSubjectCount}/${report.expectedSubjectCount}`}
+                    </span>
+                </header>
+                <p class="teacher-progress-report-period">${escapeHtml(report.termName)} · ${escapeHtml(report.academicYear)}</p>
+                <div class="table-scroll"><table>
+                    <thead><tr><th>Learning area</th><th>Position</th><th>Mark</th><th>Grade</th><th>Remark</th></tr></thead>
+                    <tbody>${report.subjects.map(subject => `
+                        <tr><td>${escapeHtml(subject.subjectName)}</td>
+                            <td>${escapeHtml(subject.position ?? "—")}</td>
+                            <td>${subject.mark === null ? "—" : `${escapeHtml(subject.mark)}%`}</td>
+                            <td>${escapeHtml(subject.grade || "—")}</td>
+                            <td>${escapeHtml(subject.remark || "—")}</td></tr>`).join("")}</tbody>
+                </table></div>
+                <div class="teacher-progress-report-summary">
+                    <span><strong>Average</strong>${report.averageMark === null ? "—" : `${report.averageMark.toFixed(2)}%`}</span>
+                    <span><strong>Overall grade</strong>${escapeHtml(report.overallGrade || "—")}</span>
+                    <span><strong>Class position</strong>${escapeHtml(report.overallPosition ?? "—")}</span>
+                    <span><strong>Result</strong>${escapeHtml(report.examinationStatus || "INCOMPLETE")}</span>
+                </div>
+                <section class="teacher-progress-remark">
+                    <h3>Class Teacher's Remarks</h3>
+                    <div data-class-teacher-remark-row="${escapeHtml(report.studentId)}">
+                        <label class="sr-only" for="reportClassTeacherRemark-${escapeHtml(report.studentId)}">
+                            Class teacher remark for ${escapeHtml(report.studentName)}
+                        </label>
+                        <textarea class="form-control" id="reportClassTeacherRemark-${escapeHtml(report.studentId)}"
+                            data-class-teacher-remark maxlength="2000"
+                            ${resultEntry.savingRemarkStudentIds.has(report.studentId) ? "disabled" : ""}>${escapeHtml(report.classTeacherRemark || "")}</textarea>
+                        <div class="class-teacher-remark-actions">
+                            <span data-class-teacher-remark-status role="status"></span>
+                            <button class="button button-primary" type="button"
+                                data-save-class-teacher-remark="${escapeHtml(report.studentId)}"
+                                ${resultEntry.savingRemarkStudentIds.has(report.studentId) ? "disabled" : ""}>Save remark</button>
+                        </div>
+                    </div>
+                </section>
+                <section class="teacher-progress-remark">
+                    <h3>Principal's Remarks</h3>
+                    <p>${escapeHtml(report.principalRemark || "No remark recorded.")}</p>
+                </section>
+            </article>`).join("");
+        return `${heading("My Class Reports", "View every student's progress report for the class you are assigned to and save class-teacher remarks.")}
+            <section class="panel teacher-report-filters">
+                <label>Assigned class
+                    <select class="form-control" data-teacher-report-class>${classOptions}</select>
+                </label>
+                <span>${escapeHtml(data.term?.name || "Active term")} · ${escapeHtml(data.academicYear?.label || "Active year")}</span>
+            </section>
+            ${reportView.error ? `<section class="panel"><p class="form-error" role="alert">${escapeHtml(reportView.error)}</p><button class="button button-outline" type="button" data-teacher-reports-retry>Retry</button></section>` : ""}
+            ${reportView.loading ? `<section class="panel"><p>Loading class reports…</p></section>` : ""}
+            ${!reportView.loading && !reportView.error && reportView.reports.length === 0
+                ? `<section class="panel"><p>No progress report subjects are available for this class and term.</p></section>` : ""}
+            <div class="teacher-progress-reports">${reports}</div>`;
+    }
+
+    async function loadTeacherReports(classId = reportView.classId) {
+        const selectedClass = data.classes.find(item =>
+            item.id === classId && item.isClassTeacher
+        );
+        if (!selectedClass || !data.term?.id) {
+            reportView.error = "No class-teacher assignment is available for the active term.";
+            reportView.reports = [];
+            reportView.loading = false;
+            if (activeView === "reports") content.innerHTML = renderTeacherReports();
+            return;
+        }
+        reportView.classId = selectedClass.id;
+        reportView.loading = true;
+        reportView.error = "";
+        if (activeView === "reports") content.innerHTML = renderTeacherReports();
+        try {
+            reportView.reports = await window.EaglesAuth.teacherReports({
+                classId: selectedClass.id,
+                termId: data.term.id
+            });
+            reportView.loadedFor = `${data.term.id}:${selectedClass.id}`;
+        } catch (error) {
+            reportView.error = error.message || "Progress reports could not be loaded.";
+        } finally {
+            reportView.loading = false;
+            if (activeView === "reports") content.innerHTML = renderTeacherReports();
+        }
     }
 
     function renderSubjects() {
@@ -450,17 +555,23 @@
         status.textContent = "";
         status.className = "";
         const remark = textarea.value.trim();
+        const isReportView = activeView === "reports";
+        const classId = isReportView ? reportView.classId : resultEntry.classId;
+        const termId = isReportView ? data.term?.id : resultEntry.period?.termId;
         try {
             await window.EaglesAuth.saveTeacherClassTeacherRemark({
                 studentId,
-                classId: resultEntry.classId,
-                termId: resultEntry.period.termId,
+                classId,
+                termId,
                 remark
             });
-            const student = resultEntry.classTeacherRemarks?.students.find(item =>
-                item.id === studentId
-            );
+            const student = isReportView
+                ? reportView.reports.find(item => item.studentId === studentId)
+                : resultEntry.classTeacherRemarks?.students.find(item =>
+                    item.id === studentId
+                );
             if (student) student.remark = remark;
+            if (isReportView && student) student.classTeacherRemark = remark;
             status.textContent = "Saved";
             status.className = "form-success";
             showTeacherToast("Class teacher remark saved.");
@@ -777,6 +888,7 @@
         classes: renderClasses,
         subjects: renderSubjects,
         students: renderStudents,
+        reports: renderTeacherReports,
         results: renderResults,
         logout: renderLogout
     };
@@ -790,6 +902,9 @@
 
     function showView(view) {
         if (!data.teacher || !Object.prototype.hasOwnProperty.call(renderers, view)) return;
+        if (view === "reports" && !data.classes.some(item => item.isClassTeacher)) {
+            view = "overview";
+        }
         activeView = view;
         content.innerHTML = renderers[view]();
         viewCrumb.textContent = views[view];
@@ -802,6 +917,13 @@
         });
         setMenuOpen(false);
         if (view === "results" && !resultEntry.terms.length) loadResultEntry();
+        if (view === "reports") {
+            const defaultClass = data.classes.find(item => item.isClassTeacher)?.id || "";
+            const requestKey = `${data.term?.id || ""}:${reportView.classId || defaultClass}`;
+            if (reportView.loadedFor !== requestKey && !reportView.loading) {
+                loadTeacherReports(reportView.classId || defaultClass);
+            }
+        }
         if (view === "overview") {
             loadClassAnalysis();
         } else {
@@ -835,6 +957,8 @@
             data.classes = Array.isArray(classes) ? classes : [];
             data.subjects = Array.isArray(subjects) ? subjects : [];
             data.students = Array.isArray(students) ? students : [];
+            navigation.querySelector('[data-view="reports"]').hidden =
+                !data.classes.some(item => item.isClassTeacher);
             const periodYear = data.academicYear?.label || "Not set";
             const periodTerm = data.term?.name || "Not set";
             document.getElementById("academicYear").textContent = periodYear;
@@ -861,6 +985,12 @@
     });
     content.addEventListener("change", event => {
         const target = event.target;
+        if (target.matches("[data-teacher-report-class]")) {
+            reportView.reports = [];
+            reportView.loadedFor = "";
+            loadTeacherReports(target.value);
+            return;
+        }
         if (target.matches("[data-analysis-filter]")) {
             classAnalysis[target.dataset.analysisFilter] = target.value;
             classAnalysis.subjectSelectionInitialized =
@@ -900,6 +1030,11 @@
             event.target.closest("[data-save-class-teacher-remark]");
         if (saveClassTeacherRemarkButton) {
             await saveClassTeacherRemark(saveClassTeacherRemarkButton);
+            return;
+        }
+        if (event.target.closest("[data-teacher-reports-retry]")) {
+            reportView.loadedFor = "";
+            await loadTeacherReports();
             return;
         }
         const editResult = event.target.closest("[data-result-edit]");

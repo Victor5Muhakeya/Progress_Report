@@ -26,6 +26,13 @@
         });
     }
 
+    function renderTeacherClassOptions(selectedClassId = "") {
+        return teacherClasses.filter(item => item.isActive).map(item => `
+            <option value="${esc(item.id)}" ${selectedClassId === item.id ? "selected" : ""}>
+                Form ${esc(item.formNumber)}${item.stream ? ` · ${esc(item.stream)}` : ""}
+            </option>`).join("");
+    }
+
     const content = document.getElementById("content");
     const dialog = document.getElementById("recordDialog");
     const form = document.getElementById("recordForm");
@@ -42,6 +49,7 @@
     let academicCalendarError = null;
     let realTeachers = [];
     let teacherSubjects = [];
+    let teacherClasses = [];
     let teacherRecordsLoaded = false;
     let teacherRecordsLoading = false;
     let teacherRecordsError = null;
@@ -82,7 +90,7 @@
         subjects: { title: "Subjects management", description: "Maintain the subject catalogue and the forms in which subjects are offered." },
         years: { title: "Academic years & terms", description: "Manage academic years and reporting terms stored in the school database." },
         assignments: { title: "Teacher assignments", description: "Assign active teachers to a class, subject, and academic year." },
-        marks: { title: "Marks & results", description: "Review and maintain school-wide marks. Grades use the school's A–F grading scale." },
+        marks: { title: "Remarks", description: "Review student reports and save the Principal's remarks for the selected reporting period." },
         performance: { title: "Performance analysis", description: "Explore saved results by class, subject, and reporting period." },
         completion: { title: "Reports", description: "Review complete and incomplete student reports for every class and teacher." },
         audit: { title: "Audit logs", description: "Review recorded administrative activity." },
@@ -490,7 +498,13 @@
             const saveButton = document.getElementById("saveRecordButton");
             saveButton.disabled = true;
             try {
-                await window.EaglesAuth.updateTeacherSubjects(editing.id, subjectIds, resetPassword);
+                const classSelect = form.elements.namedItem("classId");
+                const classId = classSelect?.selectedOptions[0]?.disabled
+                    ? undefined
+                    : classSelect?.value || null;
+                await window.EaglesAuth.updateTeacherSubjects(
+                    editing.id, subjectIds, resetPassword, classId
+                );
                 teacherRecordsLoaded = false;
                 teacherRecordsError = null;
                 dialog.close();
@@ -622,7 +636,7 @@
 
     function renderTeachers() {
         if (!teacherRecordsLoaded && !teacherRecordsError) {
-            content.innerHTML = `${heading("teachers")}<section class="panel"><p>Loading teachers and subjects…</p></section>`;
+            content.innerHTML = `${heading("teachers")}<section class="panel"><p>Loading teachers, subjects and classes…</p></section>`;
             loadTeacherRecords();
             return;
         }
@@ -646,7 +660,7 @@
             return `<tr>
                 <td><span class="primary-cell">${esc(name)}</span></td>
                 <td>${esc(teacher.email)}<span class="secondary-cell">${esc(teacher.phone || "No phone recorded")}</span></td>
-                <td>${esc(subjects || "No active-term subjects")}<span class="secondary-cell">${Number(teacher.savedMarksCount || 0)} saved marks · ${Number(teacher.assignedClassesCount || 0)} classes</span></td>
+                <td>${esc(subjects || "No active-term subjects")}<span class="secondary-cell">${Number(teacher.savedMarksCount || 0)} saved marks · ${Number(teacher.assignedClassesCount || 0)} classes</span><span class="secondary-cell">${teacher.classId ? `Form ${esc(teacher.formNumber)}${teacher.classStream ? ` · ${esc(teacher.classStream)}` : ""} form teacher` : "No form-teacher class assigned"}</span></td>
                 <td><span class="status-pill ${teacher.status === "active" ? "active" : "inactive"}">${esc(teacher.status)}</span></td>
                 <td><button class="text-action" type="button" data-edit-teacher-subjects="${esc(teacher.id)}">Edit teacher</button><button class="delete-action" type="button" data-delete-teacher="${esc(teacher.id)}" aria-label="Delete ${esc(name)}" title="Delete teacher">🗑</button><button class="text-action" type="button" data-resend-teacher-invite="${esc(teacher.id)}">Resend Invite</button>${teacher.status !== "active" ? `<button class="text-action" type="button" data-activate-teacher="${esc(teacher.id)}">Activate</button>` : ""}</td>
             </tr>`;
@@ -660,6 +674,7 @@
                         <div class="form-field"><label for="teacherLastName">Last name</label><input class="form-control" id="teacherLastName" name="lastName" required maxlength="100"></div>
                         <div class="form-field"><label for="teacherEmail">Email</label><input class="form-control" id="teacherEmail" name="email" type="email" required maxlength="320"></div>
                         <div class="form-field"><label for="teacherPhone">Phone</label><input class="form-control" id="teacherPhone" name="phone" type="tel" maxlength="64"></div>
+                        <div class="form-field"><label for="teacherClassId">Form / class teacher</label><select class="form-control" id="teacherClassId" name="classId"><option value="">No form-teacher assignment</option>${renderTeacherClassOptions()}</select><small class="form-help">Assigns this teacher to the selected class for the active year and term.</small></div>
                         <fieldset class="form-field wide subject-field">
                             <legend>Subjects *</legend>
                             <div class="subject-checkbox-list" role="group" aria-label="Active subjects">
@@ -695,7 +710,16 @@
         document.getElementById("saveRecordButton").disabled = available.length === 0;
         const activeIds = new Set(teacherSubjects.map(subject => subject.id));
         const inactiveIds = new Set(available.filter(subject => !activeIds.has(subject.id)).map(subject => subject.id));
-        formFields.innerHTML = `<div class="form-grid"><fieldset class="form-field wide subject-field">
+        const selectedClassOption = teacher.classId && !teacherClasses.some(item =>
+            item.id === teacher.classId && item.isActive
+        ) ? `<option value="${esc(teacher.classId)}" selected disabled>${esc(teacher.className || "Unavailable class")} (inactive)</option>` : "";
+        formFields.innerHTML = `<div class="form-grid"><div class="form-field">
+            <label for="editTeacherClassId">Form / class teacher</label>
+            <select class="form-control" id="editTeacherClassId" name="classId">
+                <option value="">No form-teacher assignment</option>${selectedClassOption}${renderTeacherClassOptions(teacher.classId)}
+            </select>
+            <span class="form-help">The teacher can view reports and save class-teacher remarks for this class in the active period.</span>
+        </div><fieldset class="form-field wide subject-field">
             <legend>Subjects taught *</legend>
             <div class="subject-checkbox-list" role="group" aria-label="Teacher subjects">
                 ${renderSubjectCheckboxes(available, selectedIds, inactiveIds, "edit-teacher-subject")}
@@ -729,10 +753,15 @@
         if (teacherRecordsLoading) return;
         teacherRecordsLoading = true;
         teacherRecordsError = null;
-        return Promise.all([window.EaglesAuth.teachers(), window.EaglesAuth.subjects()])
-            .then(([teachers, subjects]) => {
+        return Promise.all([
+            window.EaglesAuth.teachers(),
+            window.EaglesAuth.subjects(),
+            window.EaglesAuth.adminClasses()
+        ])
+            .then(([teachers, subjects, classes]) => {
                 realTeachers = teachers;
                 teacherSubjects = subjects;
+                teacherClasses = classes;
                 teacherRecordsLoaded = true;
             })
             .catch(error => {
@@ -777,6 +806,7 @@
                 lastName: formData.get("lastName"),
                 email: formData.get("email"),
                 phone: formData.get("phone"),
+                classId: formData.get("classId") || null,
                 subjectIds,
                 status: formData.get("status")
             });
@@ -1119,11 +1149,7 @@
     }
 
     function renderMarks() {
-        content.innerHTML = `${heading("marks")}
-            <section class="panel"><h2>Saved results</h2>
-                <p>Review saved marks and grades in Performance Analysis, where class, subject, and period filters use database records.</p>
-                <a class="button button-outline" href="analysis.html">Open performance analysis</a>
-            </section>`;
+        renderCompletion();
     }
 
     function renderPerformance() {
@@ -1441,7 +1467,7 @@
                     </button>
                 </section>
             </section>` : `<section class="panel report-empty">Select a student to open their report card.</section>`;
-        content.innerHTML = `${heading("completion")}
+        content.innerHTML = `${heading(activeView === "marks" ? "marks" : "completion")}
             <section class="panel report-filters">
                 <label>Academic Year<select class="filter-select" data-report-filter="academicYearId">
                     <option value="">Select year</option>${yearOptions}</select></label>
@@ -1496,7 +1522,7 @@
         const current = ++reportRequest;
         reportLoading = true;
         reportError = null;
-        if (activeView === "completion") renderCompletion();
+        if (activeView === "completion" || activeView === "marks") renderCompletion();
         try {
             const payload = await window.EaglesAuth.adminReports({
                 termId: filters.termId,
@@ -1521,7 +1547,7 @@
         } finally {
             if (current === reportRequest) {
                 reportLoading = false;
-                if (activeView === "completion") renderCompletion();
+                if (activeView === "completion" || activeView === "marks") renderCompletion();
             }
         }
     }
@@ -1703,7 +1729,7 @@
         }
         reportDownloadCount = uniqueReports.length;
         reportDownloadLoading = true;
-        if (activeView === "completion") renderCompletion();
+        if (activeView === "completion" || activeView === "marks") renderCompletion();
         try {
             const response = await window.EaglesAuth.downloadAdminReports({
                 termId: uniqueReports[0].termId,
@@ -1759,7 +1785,7 @@
         } finally {
             reportDownloadLoading = false;
             reportDownloadCount = 0;
-            if (activeView === "completion") renderCompletion();
+            if (activeView === "completion" || activeView === "marks") renderCompletion();
         }
     }
 

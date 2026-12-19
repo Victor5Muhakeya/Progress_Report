@@ -9,6 +9,7 @@ import { validateRequest } from "../middleware/request-validation.js";
 import { withRequestContext } from "../db/request-context.js";
 import { gradeForMark, remarkForMark } from "../reporting/grades.js";
 import { examinationResultForSubjects } from "../reporting/examination.js";
+import { buildAdminReports } from "../reporting/reports.js";
 import {
     appendStudentReportRemark,
     lockClassTeacherAssignment
@@ -20,6 +21,10 @@ const resultEntryQuerySchema = z.object({
     classId: z.uuid().optional(),
     subjectId: z.uuid().optional(),
     includeExaminationResults: z.enum(["true", "false"]).optional()
+}).strict();
+const teacherReportsQuerySchema = z.object({
+    termId: z.uuid(),
+    classId: z.uuid()
 }).strict();
 const classResultRowSchema = z.object({
     studentId: z.uuid(),
@@ -494,6 +499,181 @@ export function createTeacherRouter({
         }
     );
 
+    router.get("/reports", authenticate,
+        validateRequest({ query: teacherReportsQuerySchema }),
+        async (request, response) => {
+            const { classId, termId } = request.validated.query;
+            const result = await withRequestContext(poolProvider(), {
+                role: "teacher",
+                teacherProfileId: request.teacherAuth.teacherProfileId
+            }, async client => {
+                const { rows: assignmentRows } = await client.query(`
+                    SELECT classes.id AS "classId",
+                           classes.name AS "className",
+                           classes.stream,
+                           terms.id AS "termId",
+                           terms.name AS "termName",
+                           terms.academic_year_id AS "academicYearId",
+                           years.label AS "academicYear",
+                           profiles.full_name AS "classTeacherName"
+                    FROM classes
+                    JOIN terms ON terms.id = $2
+                    JOIN academic_years AS years
+                      ON years.id = terms.academic_year_id
+                    JOIN class_teacher_assignments AS assignments
+                      ON assignments.class_id = classes.id
+                     AND assignments.academic_year_id = terms.academic_year_id
+                     AND assignments.term_id = terms.id
+                     AND assignments.revision = (
+                         SELECT max(latest.revision)
+                         FROM class_teacher_assignments AS latest
+                         WHERE latest.class_id = assignments.class_id
+                           AND latest.academic_year_id = assignments.academic_year_id
+                           AND latest.term_id = assignments.term_id
+                     )
+                    JOIN teacher_profiles AS profiles
+                      ON profiles.id = assignments.teacher_profile_id
+                    WHERE classes.id = $1
+                      AND assignments.teacher_profile_id = $3
+                      AND profiles.status = 'active'
+                `, [classId, termId, request.teacherAuth.teacherProfileId]);
+                const assignment = assignmentRows[0];
+                if (!assignment) {
+                    return { error: "Only the assigned class teacher may view these reports.", status: 403 };
+                }
+
+                await client.query(
+                    "SELECT set_config('app.user_role', 'admin', true)"
+                );
+                try {
+                    const { rows: reportRows } = await client.query(`
+                        WITH enrolled AS (
+                            SELECT DISTINCT enrollment.student_id, enrollment.class_id
+                            FROM student_class_assignments AS enrollment
+                            JOIN students ON students.id = enrollment.student_id
+                            WHERE enrollment.class_id = $3
+                              AND enrollment.academic_year_id = $1
+                              AND enrollment.status IN
+                                  ('active', 'transferred', 'completed')
+                        ),
+                        expected_subjects AS (
+                            SELECT DISTINCT enrolled.student_id, enrolled.class_id,
+                                   assignments.subject_id
+                            FROM enrolled
+                            JOIN teacher_subject_assignments AS assignments
+                              ON assignments.academic_year_id = $1
+                             AND assignments.term_id = $2
+                             AND assignments.is_active
+                             AND (assignments.class_id IS NULL OR
+                                  assignments.class_id = enrolled.class_id)
+                        ),
+                        result_rows AS (
+                            SELECT marks.student_id, marks.class_id, marks.subject_id,
+                                   marks.mark::numeric AS mark,
+                                   marks.teacher_remark AS remark
+                            FROM student_subject_marks AS marks
+                            WHERE marks.academic_year_id = $1
+                              AND marks.term_id = $2
+                              AND marks.status = 'submitted'
+                            UNION ALL
+                            SELECT saved.student_id, enrollment.class_id,
+                                   saved.subject_id, saved.mark::numeric,
+                                   saved.teacher_remark AS remark
+                            FROM teacher_subject_results AS saved
+                            JOIN student_class_assignments AS enrollment
+                              ON enrollment.student_id = saved.student_id
+                             AND enrollment.academic_year_id = saved.academic_year_id
+                             AND enrollment.status IN
+                                 ('active', 'transferred', 'completed')
+                            WHERE saved.academic_year_id = $1
+                              AND saved.term_id = $2
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM student_subject_marks AS stored
+                                  WHERE stored.student_id = saved.student_id
+                                    AND stored.class_id = enrollment.class_id
+                                    AND stored.subject_id = saved.subject_id
+                                    AND stored.academic_year_id = saved.academic_year_id
+                                    AND stored.term_id = saved.term_id
+                              )
+                        ),
+                        ranked_results AS (
+                            SELECT result_rows.*,
+                                   rank() OVER (
+                                       PARTITION BY class_id, subject_id
+                                       ORDER BY mark DESC
+                                   )::integer AS position
+                            FROM result_rows
+                        )
+                        SELECT students.id AS "studentId",
+                               students.full_name AS "studentName",
+                               students.admission_number AS "admissionNumber",
+                               classes.id AS "classId",
+                               classes.name AS "className",
+                               classes.stream,
+                               subjects.id AS "subjectId",
+                               subjects.name AS "subjectName",
+                               ranked_results.mark, ranked_results.position,
+                               ranked_results.remark
+                        FROM expected_subjects AS expected
+                        JOIN students ON students.id = expected.student_id
+                        JOIN classes ON classes.id = expected.class_id
+                        JOIN subjects ON subjects.id = expected.subject_id
+                        LEFT JOIN ranked_results
+                          ON ranked_results.student_id = expected.student_id
+                         AND ranked_results.class_id = expected.class_id
+                         AND ranked_results.subject_id = expected.subject_id
+                        ORDER BY students.full_name, subjects.name
+                    `, [
+                        assignment.academicYearId,
+                        termId,
+                        classId
+                    ]);
+                    const reports = buildAdminReports(reportRows, assignment);
+                    if (reports.length) {
+                        const { rows: remarks } = await client.query(`
+                            SELECT DISTINCT ON (
+                                       student_id, class_id, remark_type
+                                   )
+                                   student_id AS "studentId",
+                                   class_id AS "classId",
+                                   remark_type AS "remarkType",
+                                   remark
+                            FROM student_report_remarks
+                            WHERE class_id = $1
+                              AND academic_year_id = $2
+                              AND term_id = $3
+                            ORDER BY student_id, class_id, remark_type, revision DESC
+                        `, [classId, assignment.academicYearId, termId]);
+                        const remarksByKey = new Map(remarks.map(item => [
+                            `${item.studentId}:${item.classId}:${item.remarkType}`,
+                            item.remark
+                        ]));
+                        reports.forEach(report => {
+                            report.classTeacherRemark = remarksByKey.get(
+                                `${report.studentId}:${report.classId}:class_teacher`
+                            ) || "";
+                            report.principalRemark = remarksByKey.get(
+                                `${report.studentId}:${report.classId}:principal`
+                            ) || "";
+                            report.classTeacherName = assignment.classTeacherName;
+                            report.gradingCriteria = gradingCriteria;
+                        });
+                    }
+                    return { reports };
+                } finally {
+                    await client.query(
+                        "SELECT set_config('app.user_role', 'teacher', true)"
+                    );
+                }
+            });
+            if (result.error) {
+                return response.status(result.status).json({ error: result.error });
+            }
+            return response.json(result);
+        }
+    );
+
     router.put("/class-teacher-remarks/:studentId",
         authenticate, requireCsrf,
         validateRequest({
@@ -789,7 +969,22 @@ export function createTeacherRouter({
                    active_period.academic_year_id AS "academicYearId",
                    active_period.academic_year_label AS "academicYear",
                    active_period.term_id AS "termId",
-                   count(DISTINCT enrollment.student_id)::integer AS "studentCount"
+                   count(DISTINCT enrollment.student_id)::integer AS "studentCount",
+                   EXISTS (
+                       SELECT 1
+                       FROM class_teacher_assignments AS assigned
+                       WHERE assigned.class_id = classes.id
+                         AND assigned.academic_year_id = active_period.academic_year_id
+                         AND assigned.term_id = active_period.term_id
+                         AND assigned.teacher_profile_id = $1
+                         AND assigned.revision = (
+                             SELECT max(latest.revision)
+                             FROM class_teacher_assignments AS latest
+                             WHERE latest.class_id = classes.id
+                               AND latest.academic_year_id = active_period.academic_year_id
+                               AND latest.term_id = active_period.term_id
+                         )
+                   ) AS "isClassTeacher"
             FROM classes
             JOIN active_period
               ON true
@@ -800,17 +995,34 @@ export function createTeacherRouter({
             JOIN students ON students.id = enrollment.student_id
                          AND students.status = 'active'
             WHERE classes.is_active
-              AND EXISTS (
-                  SELECT 1
-                  FROM teacher_subject_assignments AS assignments
-                  JOIN subjects ON subjects.id = assignments.subject_id
-                               AND subjects.is_active
-                  WHERE assignments.teacher_id = $1
-                    AND assignments.academic_year_id = active_period.academic_year_id
-                    AND assignments.term_id = active_period.term_id
-                    AND assignments.is_active
-                    AND (assignments.class_id IS NULL OR
-                         assignments.class_id = classes.id)
+              AND (
+                  EXISTS (
+                      SELECT 1
+                      FROM teacher_subject_assignments AS assignments
+                      JOIN subjects ON subjects.id = assignments.subject_id
+                                   AND subjects.is_active
+                      WHERE assignments.teacher_id = $1
+                        AND assignments.academic_year_id = active_period.academic_year_id
+                        AND assignments.term_id = active_period.term_id
+                        AND assignments.is_active
+                        AND (assignments.class_id IS NULL OR
+                             assignments.class_id = classes.id)
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM class_teacher_assignments AS assigned
+                      WHERE assigned.class_id = classes.id
+                        AND assigned.academic_year_id = active_period.academic_year_id
+                        AND assigned.term_id = active_period.term_id
+                        AND assigned.teacher_profile_id = $1
+                        AND assigned.revision = (
+                            SELECT max(latest.revision)
+                            FROM class_teacher_assignments AS latest
+                            WHERE latest.class_id = classes.id
+                              AND latest.academic_year_id = active_period.academic_year_id
+                              AND latest.term_id = active_period.term_id
+                        )
+                  )
               )
             GROUP BY classes.id, active_period.academic_year_id,
                      active_period.academic_year_label, active_period.term_id
@@ -832,15 +1044,32 @@ export function createTeacherRouter({
             JOIN classes ON classes.id = enrollment.class_id AND classes.is_active
             JOIN active_period ON active_period.academic_year_id = enrollment.academic_year_id
             WHERE students.status = 'active'
-              AND EXISTS (
-                  SELECT 1
-                  FROM teacher_subject_assignments AS assignments
-                  JOIN subjects ON subjects.id = assignments.subject_id AND subjects.is_active
-                  WHERE assignments.teacher_id = $1
-                    AND assignments.academic_year_id = active_period.academic_year_id
-                    AND assignments.term_id = active_period.term_id
-                    AND assignments.is_active
-                    AND (assignments.class_id IS NULL OR assignments.class_id = enrollment.class_id)
+              AND (
+                  EXISTS (
+                      SELECT 1
+                      FROM teacher_subject_assignments AS assignments
+                      JOIN subjects ON subjects.id = assignments.subject_id AND subjects.is_active
+                      WHERE assignments.teacher_id = $1
+                        AND assignments.academic_year_id = active_period.academic_year_id
+                        AND assignments.term_id = active_period.term_id
+                        AND assignments.is_active
+                        AND (assignments.class_id IS NULL OR assignments.class_id = enrollment.class_id)
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM class_teacher_assignments AS assigned
+                      WHERE assigned.class_id = enrollment.class_id
+                        AND assigned.academic_year_id = active_period.academic_year_id
+                        AND assigned.term_id = active_period.term_id
+                        AND assigned.teacher_profile_id = $1
+                        AND assigned.revision = (
+                            SELECT max(latest.revision)
+                            FROM class_teacher_assignments AS latest
+                            WHERE latest.class_id = enrollment.class_id
+                              AND latest.academic_year_id = active_period.academic_year_id
+                              AND latest.term_id = active_period.term_id
+                        )
+                  )
               )
             ORDER BY students.full_name, students.admission_number
         `, [request.teacherAuth.teacherProfileId]);
