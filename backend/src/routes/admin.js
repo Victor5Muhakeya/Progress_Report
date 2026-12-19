@@ -441,11 +441,12 @@ async function fetchAdminReportData(client, filters) {
             classTeacherAssignments: [],
             gradingCriteria,
             period: null,
-            reports: []
+            reports: [],
+            remarkStudents: []
         };
     }
 
-    const [subjectResult, reportResult] = await Promise.all([
+    const [subjectResult, reportResult, enrolledResult] = await Promise.all([
         client.query(`
             SELECT DISTINCT subjects.id, subjects.name
             FROM teacher_subject_assignments AS assignments
@@ -529,7 +530,23 @@ async function fetchAdminReportData(client, filters) {
              AND ranked_results.subject_id = expected.subject_id
             ORDER BY classes.form_number, classes.stream,
                      students.full_name, subjects.name
-        `, [period.academicYearId, period.termId])
+        `, [period.academicYearId, period.termId]),
+        client.query(`
+            SELECT students.id AS "studentId",
+                   students.full_name AS "studentName",
+                   students.admission_number AS "admissionNumber",
+                   classes.id AS "classId",
+                   classes.name AS "className",
+                   classes.stream
+            FROM student_class_assignments AS enrollment
+            JOIN students ON students.id = enrollment.student_id
+            JOIN classes ON classes.id = enrollment.class_id
+            WHERE enrollment.academic_year_id = $1
+              AND enrollment.status IN ('active', 'transferred', 'completed')
+              AND ($2::uuid IS NULL OR enrollment.class_id = $2)
+            ORDER BY classes.form_number, classes.stream,
+                     students.full_name, students.admission_number
+        `, [period.academicYearId, filters.classId || null])
     ]);
     const selectedPeriod = {
         academicYearId: period.academicYearId,
@@ -547,6 +564,7 @@ async function fetchAdminReportData(client, filters) {
                 report.studentName.toLowerCase().includes(filters.search.toLowerCase()) ||
                 report.admissionNumber.toLowerCase().includes(filters.search.toLowerCase()))
         );
+    const remarkStudents = enrolledResult.rows;
     const [classTeacherRows, classTeacherCandidates, remarkRows] = await Promise.all([
         client.query(`
             SELECT DISTINCT ON (assignments.class_id)
@@ -566,7 +584,7 @@ async function fetchAdminReportData(client, filters) {
             WHERE status = 'active'
             ORDER BY full_name, id
         `),
-        reports.length
+        remarkStudents.length
             ? client.query(`
                 SELECT DISTINCT ON (
                            remarks.student_id, remarks.class_id, remarks.remark_type
@@ -590,8 +608,8 @@ async function fetchAdminReportData(client, filters) {
             `, [
                 period.academicYearId,
                 period.termId,
-                reports.map(report => report.studentId),
-                reports.map(report => report.classId)
+                remarkStudents.map(student => student.studentId),
+                remarkStudents.map(student => student.classId)
             ])
             : Promise.resolve({ rows: [] })
     ]);
@@ -616,6 +634,11 @@ async function fetchAdminReportData(client, filters) {
             `${report.studentId}:${report.classId}:principal`
         ) || "";
     });
+    remarkStudents.forEach(student => {
+        student.principalRemark = reportRemarkByKey.get(
+            `${student.studentId}:${student.classId}:principal`
+        ) || "";
+    });
     return {
         terms,
         classes: classesResult.rows,
@@ -624,7 +647,8 @@ async function fetchAdminReportData(client, filters) {
         classTeacherAssignments: classTeacherRows.rows,
         gradingCriteria,
         period: selectedPeriod,
-        reports
+        reports,
+        remarkStudents
     };
 }
 

@@ -67,6 +67,14 @@
     let studentClassFilter = "";
     let reportData = null;
     let reportFilters = { academicYearId: "", termId: "", classId: "", subjectId: "", search: "" };
+    let remarksData = null;
+    let remarksClassId = "";
+    let remarksTermId = "";
+    let remarksLoading = false;
+    let remarksError = null;
+    let remarksRequest = 0;
+    let remarksEditingKey = "";
+    let remarksSavingKey = "";
     let reportSelectedKey = "";
     let reportSelectedKeys = new Set();
     let printPreviewReports = null;
@@ -90,7 +98,7 @@
         subjects: { title: "Subjects management", description: "Maintain the subject catalogue and the forms in which subjects are offered." },
         years: { title: "Academic years & terms", description: "Manage academic years and reporting terms stored in the school database." },
         assignments: { title: "Teacher assignments", description: "Assign active teachers to a class, subject, and academic year." },
-        marks: { title: "Remarks", description: "Review student reports and save the Principal's remarks for the selected reporting period." },
+        marks: { title: "Remarks", description: "Select a class, review its students, and add or update the Principal's remarks." },
         performance: { title: "Performance analysis", description: "Explore saved results by class, subject, and reporting period." },
         completion: { title: "Reports", description: "Review complete and incomplete student reports for every class and teacher." },
         audit: { title: "Audit logs", description: "Review recorded administrative activity." },
@@ -1149,7 +1157,107 @@
     }
 
     function renderMarks() {
-        renderCompletion();
+        renderRemarks();
+    }
+
+    function renderRemarks() {
+        const classes = remarksData?.classes || [];
+        const classOptions = classes.map(group => `
+            <option value="${esc(group.id)}" ${remarksClassId === group.id ? "selected" : ""}>
+                ${esc(`${group.name}${group.stream ? ` · ${group.stream}` : ""}`)}
+            </option>`).join("");
+        const students = remarksData?.remarkStudents?.filter(student =>
+            student.classId === remarksClassId
+        ) || [];
+        const rows = students.map(student => {
+            const key = `${student.studentId}:${student.classId}`;
+            const editingRemark = remarksEditingKey === key;
+            const savingRemark = remarksSavingKey === key;
+            return `<article class="principal-remark-student" data-principal-remark-student="${esc(key)}">
+                <div class="principal-remark-student-details">
+                    <strong>${esc(student.studentName)}</strong>
+                    <span>${esc(student.admissionNumber)}</span>
+                    ${student.principalRemark
+                        ? `<p>${esc(student.principalRemark)}</p>`
+                        : `<p class="principal-remark-empty">No Principal's remark saved.</p>`}
+                </div>
+                <div class="principal-remark-student-actions">
+                    ${editingRemark ? `
+                        <label class="sr-only" for="principalRemark-${esc(student.studentId)}">
+                            Principal's remark for ${esc(student.studentName)}
+                        </label>
+                        <textarea class="form-control" id="principalRemark-${esc(student.studentId)}"
+                            data-principal-remark maxlength="2000"
+                            ${savingRemark ? "disabled" : ""}>${esc(student.principalRemark || "")}</textarea>
+                        <span data-principal-remark-status role="status"></span>
+                        <button class="button button-primary" type="button"
+                            data-save-principal-remark="${esc(key)}"
+                            ${savingRemark ? "disabled" : ""}>
+                            ${savingRemark ? "Saving…" : "Save remark"}
+                        </button>
+                        <button class="button button-outline" type="button"
+                            data-cancel-principal-remark="${esc(key)}"
+                            ${savingRemark ? "disabled" : ""}>Cancel</button>
+                    ` : `<button class="button button-primary" type="button"
+                            data-edit-principal-remark="${esc(key)}">
+                            ${student.principalRemark ? "Edit remark" : "Add remark"}
+                        </button>`}
+                </div>
+            </article>`;
+        }).join("");
+        content.innerHTML = `${heading("marks")}
+            <section class="panel principal-remarks-filter">
+                <label for="principalRemarksClass">Class / Form
+                    <select class="filter-select" id="principalRemarksClass"
+                        data-principal-remarks-class>
+                        <option value="">Select a class</option>${classOptions}
+                    </select>
+                </label>
+                ${remarksData?.period
+                    ? `<span>${esc(remarksData.period.termName)} · ${esc(remarksData.period.academicYear)}</span>`
+                    : ""}
+            </section>
+            ${remarksError
+                ? `<section class="panel"><p class="form-error" role="alert">${esc(remarksError.message || "Students could not be loaded.")}</p><button class="button button-outline" type="button" data-principal-remarks-retry>Retry</button></section>`
+                : ""}
+            ${remarksLoading ? `<section class="panel"><p>Loading students…</p></section>` : ""}
+            ${remarksClassId && !remarksLoading && !remarksError
+                ? `<section class="panel principal-remarks-list">
+                    <div class="panel-heading"><div><h2>Students</h2><p>${students.length} students in this class.</p></div></div>
+                    ${rows || `<p class="empty-state">No students are enrolled in this class for the selected reporting period.</p>`}
+                </section>`
+                : ""}
+            ${!remarksClassId && !remarksLoading && !remarksError
+                ? `<section class="panel"><p>Select a class to list its students and manage Principal's remarks.</p></section>`
+                : ""}`;
+        if (!remarksData && !remarksLoading && !remarksError) loadAdminRemarks();
+    }
+
+    async function loadAdminRemarks() {
+        const current = ++remarksRequest;
+        remarksLoading = true;
+        remarksError = null;
+        if (activeView === "marks") renderRemarks();
+        try {
+            const payload = await window.EaglesAuth.adminReports({
+                termId: remarksTermId,
+                classId: remarksClassId
+            });
+            if (current !== remarksRequest) return;
+            remarksData = payload;
+            if (!remarksTermId && payload.period) remarksTermId = payload.period.termId;
+            if (remarksClassId && !payload.classes.some(group =>
+                group.id === remarksClassId
+            )) remarksClassId = "";
+        } catch (error) {
+            if (current !== remarksRequest) return;
+            remarksError = error;
+        } finally {
+            if (current === remarksRequest) {
+                remarksLoading = false;
+                if (activeView === "marks") renderRemarks();
+            }
+        }
     }
 
     function renderPerformance() {
@@ -1467,7 +1575,7 @@
                     </button>
                 </section>
             </section>` : `<section class="panel report-empty">Select a student to open their report card.</section>`;
-        content.innerHTML = `${heading(activeView === "marks" ? "marks" : "completion")}
+        content.innerHTML = `${heading("completion")}
             <section class="panel report-filters">
                 <label>Academic Year<select class="filter-select" data-report-filter="academicYearId">
                     <option value="">Select year</option>${yearOptions}</select></label>
@@ -1522,7 +1630,7 @@
         const current = ++reportRequest;
         reportLoading = true;
         reportError = null;
-        if (activeView === "completion" || activeView === "marks") renderCompletion();
+        if (activeView === "completion") renderCompletion();
         try {
             const payload = await window.EaglesAuth.adminReports({
                 termId: filters.termId,
@@ -1547,7 +1655,7 @@
         } finally {
             if (current === reportRequest) {
                 reportLoading = false;
-                if (activeView === "completion" || activeView === "marks") renderCompletion();
+                if (activeView === "completion") renderCompletion();
             }
         }
     }
@@ -1729,7 +1837,7 @@
         }
         reportDownloadCount = uniqueReports.length;
         reportDownloadLoading = true;
-        if (activeView === "completion" || activeView === "marks") renderCompletion();
+        if (activeView === "completion") renderCompletion();
         try {
             const response = await window.EaglesAuth.downloadAdminReports({
                 termId: uniqueReports[0].termId,
@@ -1785,7 +1893,7 @@
         } finally {
             reportDownloadLoading = false;
             reportDownloadCount = 0;
-            if (activeView === "completion" || activeView === "marks") renderCompletion();
+            if (activeView === "completion") renderCompletion();
         }
     }
 
@@ -1835,6 +1943,13 @@
     });
 
     content.addEventListener("change", event => {
+        if (event.target.matches("[data-principal-remarks-class]")) {
+            remarksClassId = event.target.value;
+            remarksEditingKey = "";
+            if (remarksClassId) loadAdminRemarks();
+            else renderRemarks();
+            return;
+        }
         if (event.target.matches("[data-teacher-status-filter]")) {
             teacherStatusFilter = event.target.value;
             renderTeachers();
@@ -1888,6 +2003,62 @@
     });
 
     content.addEventListener("click", async event => {
+        const editPrincipalRemark = event.target.closest("[data-edit-principal-remark]");
+        if (editPrincipalRemark) {
+            remarksEditingKey = editPrincipalRemark.dataset.editPrincipalRemark;
+            renderRemarks();
+            return;
+        }
+        const cancelPrincipalRemark = event.target.closest("[data-cancel-principal-remark]");
+        if (cancelPrincipalRemark) {
+            remarksEditingKey = "";
+            renderRemarks();
+            return;
+        }
+        const remarksRetry = event.target.closest("[data-principal-remarks-retry]");
+        if (remarksRetry) {
+            await loadAdminRemarks();
+            return;
+        }
+        const saveRemarkButton = event.target.closest("[data-save-principal-remark]");
+        if (saveRemarkButton && activeView === "marks") {
+            const key = saveRemarkButton.dataset.savePrincipalRemark;
+            const student = remarksData?.remarkStudents?.find(item =>
+                `${item.studentId}:${item.classId}` === key
+            );
+            const row = saveRemarkButton.closest("[data-principal-remark-student]");
+            const textarea = row?.querySelector("[data-principal-remark]");
+            const status = row?.querySelector("[data-principal-remark-status]");
+            if (!student || !textarea || !status || remarksSavingKey) return;
+            const remark = textarea.value.trim();
+            remarksSavingKey = key;
+            textarea.disabled = true;
+            saveRemarkButton.disabled = true;
+            saveRemarkButton.textContent = "Saving…";
+            status.textContent = "";
+            status.className = "";
+            try {
+                await window.EaglesAuth.savePrincipalRemark({
+                    studentId: student.studentId,
+                    classId: student.classId,
+                    termId: remarksTermId,
+                    remark
+                });
+                student.principalRemark = remark;
+                remarksSavingKey = "";
+                remarksEditingKey = "";
+                showToast("Principal remark saved.");
+                renderRemarks();
+            } catch (error) {
+                remarksSavingKey = "";
+                status.textContent = error.message || "Principal remark could not be saved.";
+                status.className = "form-error";
+                textarea.disabled = false;
+                saveRemarkButton.disabled = false;
+                saveRemarkButton.textContent = "Save remark";
+            }
+            return;
+        }
         const saveClassTeacherButton =
             event.target.closest("[data-save-class-teacher-assignment]");
         if (saveClassTeacherButton) {
