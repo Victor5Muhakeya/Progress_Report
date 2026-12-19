@@ -8,8 +8,7 @@ import { createAuthenticationMiddleware, createCsrfMiddleware } from "../middlew
 import { validateRequest } from "../middleware/request-validation.js";
 import { createSupabaseAuthClient } from "../auth/supabase-auth.js";
 import { withRequestContext } from "../db/request-context.js";
-import { gradeForMark, remarkForMark } from "../reporting/grades.js";
-import { examinationResultForSubjects } from "../reporting/examination.js";
+import { buildAdminReports } from "../reporting/reports.js";
 import { gradingCriteria } from "../reporting/grading-criteria.js";
 import {
     appendClassTeacherAssignment,
@@ -124,7 +123,8 @@ const teacherSubjectsSchema = z.object({
         .refine(ids => new Set(ids).size === ids.length, {
             message: "Each subject can be selected only once."
         }),
-    newPassword: z.string().min(8).max(128).optional()
+    newPassword: z.string().min(8).max(128).optional(),
+    classId: z.uuid().nullable().optional()
 }).strict();
 const createTeacherSchema = z.object({
     firstName: z.string().trim().min(1).max(100),
@@ -135,9 +135,9 @@ const createTeacherSchema = z.object({
         .refine(ids => new Set(ids).size === ids.length, {
             message: "Each subject can be selected only once."
         }),
+    classId: z.uuid().nullable().optional(),
     status: z.enum(["active", "inactive"]).default("active")
 }).strict();
-
 const uniquePeriodIndexes = new Set([
     "academic_years_label_normalized_uq",
     "academic_years_label_key",
@@ -399,84 +399,7 @@ const dashboardStatsQuery = `
          WHERE expected_count > marked_count)::integer AS reports_pending
 `;
 
-export function buildAdminReports(rows, period) {
-    const reports = new Map();
-    for (const row of rows) {
-        const reportKey = `${row.studentId}:${row.classId}`;
-        let report = reports.get(reportKey);
-        if (!report) {
-            report = {
-                studentId: row.studentId,
-                studentName: row.studentName,
-                admissionNumber: row.admissionNumber,
-                classId: row.classId,
-                className: row.className,
-                stream: row.stream,
-                academicYearId: period.academicYearId,
-                academicYear: period.academicYear,
-                termId: period.termId,
-                termName: period.termName,
-                dateIssued: new Date().toISOString().slice(0, 10),
-                subjects: []
-            };
-            reports.set(reportKey, report);
-        }
-        const mark = row.mark === null ? null : Number(row.mark);
-        const grade = mark === null ? null : gradeForMark(mark);
-        report.subjects.push({
-            subjectId: row.subjectId,
-            subjectName: row.subjectName,
-            mark,
-            grade,
-            position: row.position,
-            remark: row.remark?.trim() || (mark === null ? "" : remarkForMark(mark))
-        });
-    }
-
-    const reportsByClass = new Map();
-    for (const report of reports.values()) {
-        const marks = report.subjects
-            .map(subject => subject.mark)
-            .filter(mark => mark !== null);
-        report.expectedSubjectCount = report.subjects.length;
-        report.markedSubjectCount = marks.length;
-        report.isComplete = marks.length === report.subjects.length &&
-            report.subjects.length > 0;
-        report.averageMark = marks.length
-            ? Number((marks.reduce((total, mark) => total + mark, 0) / marks.length).toFixed(2))
-            : null;
-        report.overallGrade = report.averageMark === null
-            ? null
-            : gradeForMark(report.averageMark);
-        const examination = examinationResultForSubjects(report.subjects);
-        report.englishMark = examination.englishMark;
-        report.bestFiveSubjects = examination.bestFiveSubjects;
-        report.passedNonEnglishCount = examination.passedNonEnglishCount;
-        report.examinationStatus = examination.status;
-        report.status = examination.status;
-        const group = reportsByClass.get(report.classId) || [];
-        group.push(report);
-        reportsByClass.set(report.classId, group);
-    }
-    for (const classReports of reportsByClass.values()) {
-        const ranked = classReports
-            .filter(report => report.averageMark !== null)
-            .sort((first, second) => second.averageMark - first.averageMark);
-        let rank = 0;
-        let previousAverage;
-        ranked.forEach((report, index) => {
-            if (previousAverage !== report.averageMark) rank = index + 1;
-            report.overallPosition = rank;
-            previousAverage = report.averageMark;
-        });
-        classReports.forEach(report => {
-            if (report.averageMark === null) report.overallPosition = null;
-        });
-    }
-    return [...reports.values()].sort((first, second) =>
-        first.className.localeCompare(second.className) ||
-        first.studentName.localeCompare(second.studentName));
-}
+export { buildAdminReports };
 
 async function fetchAdminReportData(client, filters) {
     const [termsResult, classesResult] = await Promise.all([
@@ -703,6 +626,66 @@ async function fetchAdminReportData(client, filters) {
         period: selectedPeriod,
         reports
     };
+}
+
+async function saveTeacherClassAssignment(client, {
+    teacherProfileId,
+    classId,
+    period,
+    assignedByUserId
+}) {
+    if (classId) {
+        const { rows } = await client.query(`
+            SELECT id
+            FROM classes
+            WHERE id = $1 AND is_active
+        `, [classId]);
+        if (!rows[0]) {
+            const error = new Error("Choose an active class for the form teacher.");
+            error.status = 404;
+            throw error;
+        }
+    }
+
+    const { rows: currentAssignments } = await client.query(`
+        SELECT DISTINCT ON (assignments.class_id)
+               assignments.class_id AS "classId",
+               assignments.teacher_profile_id AS "teacherProfileId"
+        FROM class_teacher_assignments AS assignments
+        WHERE assignments.academic_year_id = $1
+          AND assignments.term_id = $2
+          AND assignments.teacher_profile_id = $3
+          AND assignments.revision = (
+              SELECT max(latest.revision)
+              FROM class_teacher_assignments AS latest
+              WHERE latest.class_id = assignments.class_id
+                AND latest.academic_year_id = assignments.academic_year_id
+                AND latest.term_id = assignments.term_id
+          )
+        ORDER BY assignments.class_id, assignments.revision DESC
+    `, [period.academicYearId, period.termId, teacherProfileId]);
+
+    for (const assignment of currentAssignments) {
+        if (assignment.classId !== classId) {
+            await appendClassTeacherAssignment(client, {
+                classId: assignment.classId,
+                academicYearId: period.academicYearId,
+                termId: period.termId,
+                teacherProfileId: null,
+                assignedByUserId
+            });
+        }
+    }
+
+    if (classId && !currentAssignments.some(item => item.classId === classId)) {
+        await appendClassTeacherAssignment(client, {
+            classId,
+            academicYearId: period.academicYearId,
+            termId: period.termId,
+            teacherProfileId,
+            assignedByUserId
+        });
+    }
 }
 
 export function createAdminRouter({
@@ -976,6 +959,10 @@ export function createAdminRouter({
                    profiles.email, profiles.phone, profiles.staff_id AS "staffId",
                    profiles.status, profiles.created_at AS "createdAt",
                    coalesce(assigned.subjects, '[]'::json) AS subjects,
+                   class_teacher.class_id AS "classId",
+                   class_teacher.class_name AS "className",
+                   class_teacher.form_number AS "formNumber",
+                   class_teacher.stream AS "classStream",
                    (SELECT count(*)::integer
                     FROM (
                         SELECT marks.student_id, marks.subject_id,
@@ -1011,6 +998,25 @@ export function createAdminRouter({
                       AND assignments.is_active
                 ) AS assigned
             ) AS assigned ON true
+            LEFT JOIN LATERAL (
+                SELECT assignments.class_id, classes.name AS class_name,
+                       classes.form_number, classes.stream
+                FROM class_teacher_assignments AS assignments
+                JOIN active_period
+                  ON active_period.academic_year_id = assignments.academic_year_id
+                 AND active_period.term_id = assignments.term_id
+                JOIN classes ON classes.id = assignments.class_id
+                WHERE assignments.teacher_profile_id = profiles.id
+                  AND assignments.revision = (
+                      SELECT max(latest.revision)
+                      FROM class_teacher_assignments AS latest
+                      WHERE latest.class_id = assignments.class_id
+                        AND latest.academic_year_id = assignments.academic_year_id
+                        AND latest.term_id = assignments.term_id
+                  )
+                ORDER BY assignments.created_at DESC, assignments.revision DESC
+                LIMIT 1
+            ) AS class_teacher ON true
             ORDER BY profiles.created_at DESC, profiles.last_name, profiles.first_name
         `));
         return response.json({ teachers: rows });
@@ -1083,10 +1089,21 @@ export function createAdminRouter({
                         period.term_id,
                         input.subjectIds
                     ]);
+                    if (input.classId) {
+                        await saveTeacherClassAssignment(client, {
+                            teacherProfileId: profileRows[0].id,
+                            classId: input.classId,
+                            period: {
+                                academicYearId: period.academic_year_id,
+                                termId: period.term_id
+                            },
+                            assignedByUserId: request.auth.userId
+                        });
+                    }
                     return profileRows[0];
                 });
             } catch (error) {
-                if ([409, 422].includes(error.status)) {
+                if ([404, 409, 422].includes(error.status)) {
                     return response.status(error.status).json({ error: error.message });
                 }
                 if (error?.code === "23505" &&
@@ -1198,6 +1215,20 @@ export function createAdminRouter({
                                 SELECT user_id FROM teacher_profiles WHERE id = $1
                             ) AND role = 'teacher'
                         `, [id]);
+                    }
+                    if (Object.prototype.hasOwnProperty.call(
+                        request.validated.body,
+                        "classId"
+                    )) {
+                        await saveTeacherClassAssignment(client, {
+                            teacherProfileId: id,
+                            classId: request.validated.body.classId,
+                            period: {
+                                academicYearId: period.academic_year_id,
+                                termId: period.term_id
+                            },
+                            assignedByUserId: request.auth.userId
+                        });
                     }
                     const { rows } = await client.query(`
                         SELECT DISTINCT subjects.id, subjects.name

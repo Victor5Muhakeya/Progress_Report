@@ -347,8 +347,9 @@
             if (!response.ok) throw new Error(body?.error || "Teacher could not be created.");
             return body;
         },
-        async updateTeacherSubjects(id, subjectIds, newPassword) {
+        async updateTeacherSubjects(id, subjectIds, newPassword, classId) {
             const update = { subjectIds };
+            if (classId !== undefined) update.classId = classId;
             if (newPassword) update.newPassword = newPassword;
             const { response, body } = await request(`/admin/teachers/${encodeURIComponent(id)}/subjects`, {
                 method: "PUT",
@@ -483,6 +484,14 @@
             const { response, body } = await request(`/teacher/result-entry${suffix}`);
             if (!response.ok) throw new Error(body?.error || "Class results could not be loaded.");
             return body;
+        },
+        async teacherReports(filters = {}) {
+            const query = new URLSearchParams(filters);
+            const { response, body } = await request(`/teacher/reports?${query}`);
+            if (!response.ok) {
+                throw new Error(body?.error || "Progress reports could not be loaded.");
+            }
+            return body.reports;
         },
         async saveTeacherClassResults(results) {
             const { response, body } = await request("/teacher/results", {

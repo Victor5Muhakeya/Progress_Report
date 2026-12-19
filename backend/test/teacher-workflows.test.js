@@ -266,12 +266,15 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
     const rawAdminToken = "test-admin-session-token";
     const csrfToken = "test-admin-csrf-token";
     const teacherId = "99999999-9999-4999-8999-999999999999";
+    const formClassId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const subjectIds = [
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
         "33333333-3333-4333-8333-333333333333"
     ];
     let assignedSubjectIds = [];
+    let assignedClassId = null;
+    const classTeacherWrites = [];
     const providerRequests = [];
     const transactionQueries = [];
     const nativeFetch = globalThis.fetch;
@@ -322,6 +325,22 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                     }
                     if (query.includes("FROM subjects")) {
                         return { rows: parameters[0].map(id => ({ id })) };
+                    }
+                    if (query.startsWith("SELECT id FROM classes WHERE id = $1 AND is_active")) {
+                        return { rows: [{ id: parameters[0] }] };
+                    }
+                    if (query.startsWith("SELECT DISTINCT ON (assignments.class_id)")) {
+                        return { rows: assignedClassId
+                            ? [{ classId: assignedClassId, teacherProfileId: teacherId }]
+                            : [] };
+                    }
+                    if (query.startsWith("SELECT coalesce(max(revision), 0)::integer + 1 AS revision")) {
+                        return { rows: [{ revision: classTeacherWrites.length + 1 }] };
+                    }
+                    if (query.startsWith("INSERT INTO class_teacher_assignments")) {
+                        classTeacherWrites.push({ query, parameters });
+                        assignedClassId = parameters[3] ? parameters[0] : null;
+                        return { rows: [{ id: `class-teacher-${classTeacherWrites.length}` }] };
                     }
                     if (query.includes("FROM teacher_profiles") && query.includes("FOR UPDATE")) {
                         return { rows: [{ id: teacherId }] };
@@ -391,6 +410,7 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                 email: "Ruth@Example.test",
                 phone: "",
                 subjectIds,
+                classId: formClassId,
                 status: "active"
             })
             });
@@ -399,6 +419,9 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
             assert.equal(result.message, "Teacher created and invite email sent.");
             assert.equal(result.emailSent, true);
             assert.equal(result.teacher.id, teacherId);
+            assert.equal(classTeacherWrites.length, 1);
+            assert.equal(classTeacherWrites[0].parameters[0], formClassId);
+            assert.equal(classTeacherWrites[0].parameters[3], teacherId);
 
             const updatedSubjects = await nativeFetch(`${baseUrl}/api/admin/teachers/${teacherId}/subjects`, {
                 method: "PUT",
@@ -410,11 +433,15 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                 },
                 body: JSON.stringify({
                     subjectIds: subjectIds.slice(0, 2),
-                    newPassword: "ResetTeacherPassword2026"
+                    newPassword: "ResetTeacherPassword2026",
+                    classId: null
                 })
             });
             assert.equal(updatedSubjects.status, 200);
             assert.deepEqual((await updatedSubjects.json()).subjects.map(subject => subject.id), subjectIds.slice(0, 2));
+            assert.equal(classTeacherWrites.length, 2);
+            assert.equal(classTeacherWrites[1].parameters[0], formClassId);
+            assert.equal(classTeacherWrites[1].parameters[3], null);
 
             failInvite = true;
             const failedInvite = await nativeFetch(`${baseUrl}/api/admin/teachers`, {
@@ -1269,7 +1296,8 @@ test("teacher result entry links global subject assignments to enrolled classes 
                     academicYearId: yearId,
                     academicYear: "2026/2027",
                     termId,
-                    studentCount: 2
+                    studentCount: 2,
+                    isClassTeacher: true
                 }] };
             }
             throw new Error(`Unexpected teacher result query: ${query}`);
@@ -1299,6 +1327,44 @@ test("teacher result entry links global subject assignments to enrolled classes 
                                 isOpen: true
                             }
                         ] };
+                    }
+                    if (query.startsWith('SELECT classes.id AS "classId"')) {
+                        return parameters[2] === assignedClassTeacherId
+                            ? { rows: [{
+                                classId,
+                                className: "Form 2A",
+                                stream: "A",
+                                termId,
+                                termName: "Term 1",
+                                academicYearId: yearId,
+                                academicYear: "2026/2027",
+                                classTeacherName: "Test Teacher"
+                            }] }
+                            : { rows: [] };
+                    }
+                    if (query.startsWith("WITH enrolled AS") &&
+                        query.includes('SELECT students.id AS "studentId"')) {
+                        return { rows: students.map((student, index) => ({
+                            studentId: student.studentId,
+                            studentName: index === 0 ? "Adam" : "Bright",
+                            admissionNumber: `STU-00${index + 1}`,
+                            classId,
+                            className: "Form 2A",
+                            stream: "A",
+                            subjectId,
+                            subjectName: "Mathematics",
+                            mark: 82 - index,
+                            position: index + 1,
+                            remark: "Good work"
+                        })) };
+                    }
+                    if (query.startsWith("SELECT DISTINCT ON ( student_id, class_id, remark_type")) {
+                        return { rows: [{
+                            studentId: students[0].studentId,
+                            classId,
+                            remarkType: "class_teacher",
+                            remark: "Keep it up."
+                        }] };
                     }
                     if (query.startsWith("SELECT classes.id, classes.name")) {
                         return { rows: [{
@@ -1436,7 +1502,9 @@ test("teacher result entry links global subject assignments to enrolled classes 
             headers: { Cookie: headers.Cookie }
         });
         assert.equal(assignedClasses.status, 200);
-        assert.equal((await assignedClasses.json()).classes[0].id, classId);
+        const assignedClassesBody = await assignedClasses.json();
+        assert.equal(assignedClassesBody.classes[0].id, classId);
+        assert.equal(assignedClassesBody.classes[0].isClassTeacher, true);
         assert.match(myClassesQuery, /assignments\.class_id IS NULL OR/);
 
         const defaultEntry = await fetch(`${baseUrl}/api/teacher/result-entry`, {
@@ -1454,6 +1522,26 @@ test("teacher result entry links global subject assignments to enrolled classes 
         assert.equal(entryBody.students.length, 2);
         assert.equal(entryBody.classTeacherRemarks.canEdit, true);
         assert.equal(entryBody.classTeacherRemarks.students.length, 2);
+
+        const reports = await fetch(
+            `${baseUrl}/api/teacher/reports?termId=${termId}&classId=${classId}`,
+            { headers: { Cookie: headers.Cookie } }
+        );
+        assert.equal(reports.status, 200);
+        const reportBody = await reports.json();
+        assert.equal(reportBody.reports.length, 2);
+        assert.equal(reportBody.reports[0].classTeacherName, "Test Teacher");
+        assert.equal(reportBody.reports[0].classTeacherRemark, "Keep it up.");
+        assert.equal(reportBody.reports[0].subjects[0].subjectName, "Mathematics");
+        assert.equal(myClassesQuery.includes("class_teacher_assignments"), true);
+
+        assignedClassTeacherId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const forbiddenReports = await fetch(
+            `${baseUrl}/api/teacher/reports?termId=${termId}&classId=${classId}`,
+            { headers: { Cookie: headers.Cookie } }
+        );
+        assert.equal(forbiddenReports.status, 403);
+        assignedClassTeacherId = teacherId;
 
         const analysis = await fetch(
             `${baseUrl}/api/teacher/result-entry?termId=${termId}&classId=${classId}&includeExaminationResults=true`,
@@ -2014,14 +2102,15 @@ test("teacher password migration adds a nullable Argon2id hash without destructi
 
 test("teacher pages keep result entry in My Results and avoid browser report storage", async () => {
     const [dashboard, report, legacyPage, teacherDashboard, adminDashboard,
-        adminStyles, reportPdf] = await Promise.all([
+        adminStyles, reportPdf, adminPage] = await Promise.all([
         readFile(new URL("../../js/teacher-dashboard.js", import.meta.url), "utf8"),
         readFile(new URL("../../js/report.js", import.meta.url), "utf8"),
         readFile(new URL("../../reports.html", import.meta.url), "utf8"),
         readFile(new URL("../../teacher-dashboard.html", import.meta.url), "utf8"),
         readFile(new URL("../../js/admin-dashboard.js", import.meta.url), "utf8"),
         readFile(new URL("../../css/admin-dashboard.css", import.meta.url), "utf8"),
-        readFile(new URL("../src/reporting/pdf.js", import.meta.url), "utf8")
+        readFile(new URL("../src/reporting/pdf.js", import.meta.url), "utf8"),
+        readFile(new URL("../../admin-dashboard.html", import.meta.url), "utf8")
     ]);
     assert.doesNotMatch(dashboard, /DEMO_TEACHER_DATA|2025.?2026/);
     assert.doesNotMatch(report, /localStorage|DEMO|defaults\s*=/i);
@@ -2034,8 +2123,12 @@ test("teacher pages keep result entry in My Results and avoid browser report sto
     assert.match(dashboard, /Array\.isArray\(payload\?\.students\)/);
     assert.match(dashboard, /new window\.Chart/);
     assert.match(dashboard, /data-save-class-teacher-remark/);
+    assert.match(teacherDashboard, /data-view="reports"/);
+    assert.match(dashboard, /teacherReports/);
     assert.match(adminDashboard, /data-save-class-teacher-assignment/);
     assert.match(adminDashboard, /data-save-principal-remark/);
+    assert.match(adminDashboard, /Form \/ class teacher/);
+    assert.match(adminPage, /data-view="marks"[^>]*>[\s\S]*?Remarks/);
     assert.match(adminDashboard, /GRADING CRITERIA/);
     assert.match(adminDashboard, /admin-report-grading-scale/);
     assert.match(adminDashboard, /<th>Grade<\/th><th>Mark<\/th><th>Remark<\/th>/);
