@@ -434,11 +434,27 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                 body: JSON.stringify({
                     subjectIds: subjectIds.slice(0, 2),
                     newPassword: "ResetTeacherPassword2026",
-                    classId: null
+                    classId: formClassId
                 })
             });
             assert.equal(updatedSubjects.status, 200);
             assert.deepEqual((await updatedSubjects.json()).subjects.map(subject => subject.id), subjectIds.slice(0, 2));
+            assert.equal(classTeacherWrites.length, 1);
+
+            const unassignedClass = await nativeFetch(`${baseUrl}/api/admin/teachers/${teacherId}/subjects`, {
+                method: "PUT",
+                headers: {
+                    Origin: "http://localhost:5501",
+                    Cookie: `eagles_session=${rawAdminToken}`,
+                    "X-CSRF-Token": csrfToken,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    subjectIds: subjectIds.slice(0, 2),
+                    classId: null
+                })
+            });
+            assert.equal(unassignedClass.status, 200);
             assert.equal(classTeacherWrites.length, 2);
             assert.equal(classTeacherWrites[1].parameters[0], formClassId);
             assert.equal(classTeacherWrites[1].parameters[3], null);
@@ -1753,6 +1769,40 @@ test("admin reports filter by class and build complete and incomplete report car
             remark: null
         }
     ];
+    const remarkStudentRows = [
+        {
+            studentId: reportRows[0].studentId,
+            studentName: "Amina Kato",
+            admissionNumber: "STU-001",
+            classId: classA,
+            className: "Form 2A",
+            stream: "A"
+        },
+        {
+            studentId: reportRows[2].studentId,
+            studentName: "Bright Ncube",
+            admissionNumber: "STU-002",
+            classId: classA,
+            className: "Form 2A",
+            stream: "A"
+        },
+        {
+            studentId: "44444444-4444-4444-8444-444444444444",
+            studentName: "No Subjects Student",
+            admissionNumber: "STU-004",
+            classId: classA,
+            className: "Form 2A",
+            stream: "A"
+        },
+        {
+            studentId: reportRows[4].studentId,
+            studentName: "Chen Banda",
+            admissionNumber: "STU-003",
+            classId: classB,
+            className: "Form 3B",
+            stream: "B"
+        }
+    ];
     const assignmentWrites = [];
     const principalRemarkWrites = [];
     const pool = {
@@ -1819,6 +1869,11 @@ test("admin reports filter by class and build complete and incomplete report car
                             { id: englishId, name: "English" },
                             { id: mathId, name: "Mathematics" }
                         ] };
+                    }
+                    if (query.startsWith('SELECT students.id AS "studentId"')) {
+                        return { rows: remarkStudentRows.filter(student =>
+                            !parameters[1] || student.classId === parameters[1]
+                        ) };
                     }
                     if (query.startsWith("WITH enrolled AS")) return { rows: reportRows };
                     if (query.startsWith('SELECT classes.id AS "classId"')) {
@@ -1890,6 +1945,10 @@ test("admin reports filter by class and build complete and incomplete report car
         assert.equal(body.reports[0].bestFiveSubjects.length, 1);
         assert.equal(body.reports[0].isComplete, true);
         assert.equal(body.reports[0].subjects[0].remark, "Very Good");
+        assert.equal(body.remarkStudents.length, 3);
+        assert.ok(body.remarkStudents.some(student =>
+            student.studentName === "No Subjects Student"
+        ));
 
         const classBReports = await fetch(
             `${baseUrl}/api/admin/reports?termId=${termId}&classId=${classB}&subjectId=${mathId}`,
@@ -2127,6 +2186,13 @@ test("teacher pages keep result entry in My Results and avoid browser report sto
     assert.match(dashboard, /teacherReports/);
     assert.match(adminDashboard, /data-save-class-teacher-assignment/);
     assert.match(adminDashboard, /data-save-principal-remark/);
+    assert.match(adminDashboard, /data-principal-remarks-class/);
+    assert.match(adminDashboard, /data-edit-principal-remark/);
+    assert.match(adminDashboard, /function renderCompletion/);
+    const remarksView = adminDashboard
+        .split("function renderRemarks() {")[1]
+        .split("async function loadAdminRemarks()")[0];
+    assert.doesNotMatch(remarksView, /data-report-print-key|data-report-download-key|data-print-all|data-download-all/);
     assert.match(adminDashboard, /Form \/ class teacher/);
     assert.match(adminPage, /data-view="marks"[^>]*>[\s\S]*?Remarks/);
     assert.match(adminDashboard, /GRADING CRITERIA/);
