@@ -124,7 +124,10 @@ const teacherSubjectsSchema = z.object({
             message: "Each subject can be selected only once."
         }),
     newPassword: z.string().min(8).max(128).optional(),
-    classId: z.uuid().nullable().optional()
+    classId: z.preprocess(
+        value => value === "" ? null : value,
+        z.uuid().nullable().optional()
+    )
 }).strict();
 const createTeacherSchema = z.object({
     firstName: z.string().trim().min(1).max(100),

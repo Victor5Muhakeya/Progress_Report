@@ -805,7 +805,8 @@ test("teacher class assignment updates send the selected class and surface valid
                     error: "Invalid request",
                     details: {
                         body: {
-                            fieldErrors: { classId: ["Invalid UUID"] }
+                            fieldErrors: { classId: ["Invalid UUID"] },
+                            formErrors: ["Unrecognized key: extra"]
                         }
                     }
                 })
@@ -818,7 +819,11 @@ test("teacher class assignment updates send the selected class and surface valid
         context.window.EaglesAuth.updateTeacherSubjects(
             "teacher-id", ["subject-id"], "", "class-id"
         ),
-        /body\.classId: Invalid UUID/
+        error => {
+            assert.match(error.message, /body\.classId: Invalid UUID/);
+            assert.match(error.message, /body: Unrecognized key: extra/);
+            return true;
+        }
     );
     assert.equal(requests[0].url, "http://localhost:3000/api/admin/teachers/teacher-id/subjects");
     assert.deepEqual(JSON.parse(requests[0].options.body), {
