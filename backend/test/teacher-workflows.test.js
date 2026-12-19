@@ -267,6 +267,7 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
     const csrfToken = "test-admin-csrf-token";
     const teacherId = "99999999-9999-4999-8999-999999999999";
     const formClassId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const otherFormClassId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const subjectIds = [
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
@@ -434,12 +435,16 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                 body: JSON.stringify({
                     subjectIds: subjectIds.slice(0, 2),
                     newPassword: "ResetTeacherPassword2026",
-                    classId: formClassId
+                    classId: otherFormClassId
                 })
             });
             assert.equal(updatedSubjects.status, 200);
             assert.deepEqual((await updatedSubjects.json()).subjects.map(subject => subject.id), subjectIds.slice(0, 2));
-            assert.equal(classTeacherWrites.length, 1);
+            assert.equal(classTeacherWrites.length, 3);
+            assert.equal(classTeacherWrites[1].parameters[0], formClassId);
+            assert.equal(classTeacherWrites[1].parameters[3], null);
+            assert.equal(classTeacherWrites[2].parameters[0], otherFormClassId);
+            assert.equal(classTeacherWrites[2].parameters[3], teacherId);
 
             const unassignedClass = await nativeFetch(`${baseUrl}/api/admin/teachers/${teacherId}/subjects`, {
                 method: "PUT",
@@ -455,9 +460,9 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                 })
             });
             assert.equal(unassignedClass.status, 200);
-            assert.equal(classTeacherWrites.length, 2);
-            assert.equal(classTeacherWrites[1].parameters[0], formClassId);
-            assert.equal(classTeacherWrites[1].parameters[3], null);
+            assert.equal(classTeacherWrites.length, 4);
+            assert.equal(classTeacherWrites[3].parameters[0], otherFormClassId);
+            assert.equal(classTeacherWrites[3].parameters[3], null);
 
             failInvite = true;
             const failedInvite = await nativeFetch(`${baseUrl}/api/admin/teachers`, {
@@ -1803,6 +1808,7 @@ test("admin reports filter by class and build complete and incomplete report car
             stream: "B"
         }
     ];
+    const remarkRosterYears = [];
     const assignmentWrites = [];
     const principalRemarkWrites = [];
     const pool = {
@@ -1871,6 +1877,7 @@ test("admin reports filter by class and build complete and incomplete report car
                         ] };
                     }
                     if (query.startsWith('SELECT students.id AS "studentId"')) {
+                        remarkRosterYears.push(parameters[0]);
                         return { rows: remarkStudentRows.filter(student =>
                             !parameters[1] || student.classId === parameters[1]
                         ) };
@@ -1949,6 +1956,16 @@ test("admin reports filter by class and build complete and incomplete report car
         assert.ok(body.remarkStudents.some(student =>
             student.studentName === "No Subjects Student"
         ));
+
+        const defaultPeriodReports = await fetch(
+            `${baseUrl}/api/admin/reports?classId=${classA}`,
+            { headers }
+        );
+        assert.equal(defaultPeriodReports.status, 200);
+        const defaultPeriodBody = await defaultPeriodReports.json();
+        assert.equal(defaultPeriodBody.period.termId, activeTermId);
+        assert.equal(defaultPeriodBody.period.academicYearId, activeYearId);
+        assert.equal(remarkRosterYears.at(-1), activeYearId);
 
         const classBReports = await fetch(
             `${baseUrl}/api/admin/reports?termId=${termId}&classId=${classB}&subjectId=${mathId}`,
@@ -2192,6 +2209,7 @@ test("teacher pages keep result entry in My Results and avoid browser report sto
     const remarksView = adminDashboard
         .split("function renderRemarks() {")[1]
         .split("async function loadAdminRemarks()")[0];
+    assert.match(remarksView, /esc\(group\.name\)/);
     assert.doesNotMatch(remarksView, /data-report-print-key|data-report-download-key|data-print-all|data-download-all/);
     assert.match(adminDashboard, /Form \/ class teacher/);
     assert.match(adminPage, /data-view="marks"[^>]*>[\s\S]*?Remarks/);

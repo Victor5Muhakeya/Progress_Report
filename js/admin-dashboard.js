@@ -1164,7 +1164,7 @@
         const classes = remarksData?.classes || [];
         const classOptions = classes.map(group => `
             <option value="${esc(group.id)}" ${remarksClassId === group.id ? "selected" : ""}>
-                ${esc(`${group.name}${group.stream ? ` · ${group.stream}` : ""}`)}
+                ${esc(group.name)}
             </option>`).join("");
         const students = remarksData?.remarkStudents?.filter(student =>
             student.classId === remarksClassId

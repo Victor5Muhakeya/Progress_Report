@@ -780,6 +780,53 @@ test("frontend subject APIs use the shared authenticated API client", async () =
     assert.equal(requests[1].url, "http://localhost:3000/api/admin/subjects");
 });
 
+test("teacher class assignment updates send the selected class and surface validation details", async () => {
+    const source = await readFile(
+        new URL("../../js/auth-client.js", import.meta.url),
+        "utf8"
+    );
+    const requests = [];
+    const context = {
+        document: { querySelector: () => ({ content: "" }) },
+        window: { location: new URL("http://localhost:5501/admin-dashboard.html") },
+        URL,
+        Headers,
+        sessionStorage: {
+            getItem: () => "csrf-token",
+            setItem() {},
+            removeItem() {}
+        },
+        fetch: async (url, options) => {
+            requests.push({ url, options });
+            return {
+                ok: false,
+                headers: { get: () => "application/json" },
+                json: async () => ({
+                    error: "Invalid request",
+                    details: {
+                        body: {
+                            fieldErrors: { classId: ["Invalid UUID"] }
+                        }
+                    }
+                })
+            };
+        }
+    };
+    runInNewContext(source, context);
+
+    await assert.rejects(
+        context.window.EaglesAuth.updateTeacherSubjects(
+            "teacher-id", ["subject-id"], "", "class-id"
+        ),
+        /body\.classId: Invalid UUID/
+    );
+    assert.equal(requests[0].url, "http://localhost:3000/api/admin/teachers/teacher-id/subjects");
+    assert.deepEqual(JSON.parse(requests[0].options.body), {
+        subjectIds: ["subject-id"],
+        classId: "class-id"
+    });
+});
+
 test("frontend student and class APIs use the authenticated admin endpoints", async () => {
     const source = await readFile(
         new URL("../../js/auth-client.js", import.meta.url),

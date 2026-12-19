@@ -420,10 +420,9 @@ async function fetchAdminReportData(client, filters) {
         `)
     ]);
     const terms = termsResult.rows;
-    const defaultPeriod = terms.find(item =>
-        item.academicYear.replace(/\s+/g, "") === "2026/2027" &&
-        item.termName.trim().toLowerCase() === "term 1"
-    );
+    const defaultPeriod = terms.find(item => item.isActiveYear && item.isOpen) ||
+        terms.find(item => item.isActiveYear) ||
+        terms.find(item => item.isOpen);
     const period = filters.termId
         ? terms.find(item => item.termId === filters.termId)
         : defaultPeriod ||
