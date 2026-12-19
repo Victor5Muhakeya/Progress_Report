@@ -456,7 +456,7 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                 },
                 body: JSON.stringify({
                     subjectIds: subjectIds.slice(0, 2),
-                    classId: null
+                    classId: ""
                 })
             });
             assert.equal(unassignedClass.status, 200);

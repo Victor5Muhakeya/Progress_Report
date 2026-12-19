@@ -356,14 +356,18 @@
                 body: JSON.stringify(update)
             });
             if (!response.ok) {
-                const validationDetails = Object.entries(body?.details || {})
-                    .flatMap(([target, details]) =>
-                        Object.entries(details?.fieldErrors || {})
-                            .flatMap(([field, messages]) =>
+                const validationDetails = Object.entries(body?.details || {}).flatMap(
+                    ([target, details]) => [
+                        ...Object.entries(details?.fieldErrors || {}).flatMap(
+                            ([field, messages]) =>
                                 (Array.isArray(messages) ? messages : [])
                                     .map(message => `${target}.${field}: ${message}`)
-                            )
-                    );
+                        ),
+                        ...(Array.isArray(details?.formErrors)
+                            ? details.formErrors.map(message => `${target}: ${message}`)
+                            : [])
+                    ]
+                );
                 const message = validationDetails.length
                     ? `${body?.error || "Invalid request"}: ${validationDetails.join("; ")}`
                     : body?.error || "Teacher subjects could not be updated.";
