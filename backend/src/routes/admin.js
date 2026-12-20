@@ -82,6 +82,7 @@ const performanceQuerySchema = z.object({
     subjectId: z.uuid().optional()
 }).strict();
 const reportsQuerySchema = z.object({
+    academicYearId: z.uuid().optional(),
     termId: z.uuid().optional(),
     classId: z.uuid().optional(),
     subjectId: z.uuid().optional(),
@@ -426,11 +427,16 @@ async function fetchAdminReportData(client, filters) {
     const defaultPeriod = terms.find(item => item.isActiveYear && item.isOpen) ||
         terms.find(item => item.isActiveYear) ||
         terms.find(item => item.isOpen);
+    const yearTerms = filters.academicYearId
+        ? terms.filter(item => item.academicYearId === filters.academicYearId)
+        : terms;
     const period = filters.termId
-        ? terms.find(item => item.termId === filters.termId)
-        : defaultPeriod ||
-            terms.find(item => item.isActiveYear && item.isOpen) ||
-            terms[0];
+        ? yearTerms.find(item => item.termId === filters.termId)
+        : filters.academicYearId
+            ? yearTerms.find(item => item.isOpen) || yearTerms[0]
+            : defaultPeriod ||
+                terms.find(item => item.isActiveYear && item.isOpen) ||
+                terms[0];
     if (filters.termId && !period) {
         return { error: "Reporting term not found.", status: 404 };
     }

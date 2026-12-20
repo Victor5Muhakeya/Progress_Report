@@ -68,6 +68,11 @@
     let reportData = null;
     let reportFilters = { academicYearId: "", termId: "", classId: "", subjectId: "", search: "" };
     let remarksData = null;
+    let remarksClasses = [];
+    let remarksMetadataLoaded = false;
+    let remarksMetadataLoading = false;
+    let remarksMetadataError = null;
+    let remarksAcademicYearId = "";
     let remarksClassId = "";
     let remarksTermId = "";
     let remarksLoading = false;
@@ -98,7 +103,7 @@
         subjects: { title: "Subjects management", description: "Maintain the subject catalogue and the forms in which subjects are offered." },
         years: { title: "Academic years & terms", description: "Manage academic years and reporting terms stored in the school database." },
         assignments: { title: "Teacher assignments", description: "Assign active teachers to a class, subject, and academic year." },
-        marks: { title: "Remarks", description: "Select a class, review its students, and add or update the Principal's remarks." },
+        marks: { title: "Remarks", description: "Select an academic year, reporting term, and class to review students and manage the Principal's remarks." },
         performance: { title: "Performance analysis", description: "Explore saved results by class, subject, and reporting period." },
         completion: { title: "Reports", description: "Review complete and incomplete student reports for every class and teacher." },
         audit: { title: "Audit logs", description: "Review recorded administrative activity." },
@@ -1161,8 +1166,18 @@
     }
 
     function renderRemarks() {
-        const classes = remarksData?.classes || [];
-        const classOptions = classes.map(group => `
+        const yearOptions = academicYears.map(year => `
+            <option value="${esc(year.id)}" ${remarksAcademicYearId === year.id ? "selected" : ""}>
+                ${esc(year.label)}
+            </option>`).join("");
+        const terms = academicTerms.filter(term =>
+            term.academicYearId === remarksAcademicYearId
+        );
+        const termOptions = terms.map(term => `
+            <option value="${esc(term.id)}" ${remarksTermId === term.id ? "selected" : ""}>
+                ${esc(term.name)}
+            </option>`).join("");
+        const classOptions = remarksClasses.map(group => `
             <option value="${esc(group.id)}" ${remarksClassId === group.id ? "selected" : ""}>
                 ${esc(group.name)}
             </option>`).join("");
@@ -1207,48 +1222,106 @@
         }).join("");
         content.innerHTML = `${heading("marks")}
             <section class="panel principal-remarks-filter">
+                <label for="principalRemarksYear">Academic year
+                    <select class="filter-select" id="principalRemarksYear"
+                        data-principal-remarks-year
+                        ${!remarksMetadataLoaded || remarksMetadataLoading ? "disabled" : ""}>
+                        <option value="">Select an academic year</option>${yearOptions}
+                    </select>
+                </label>
+                <label for="principalRemarksTerm">Reporting term
+                    <select class="filter-select" id="principalRemarksTerm"
+                        data-principal-remarks-term
+                        ${!remarksMetadataLoaded || !remarksAcademicYearId ? "disabled" : ""}>
+                        <option value="">Select a term</option>${termOptions}
+                    </select>
+                </label>
                 <label for="principalRemarksClass">Class / Form
                     <select class="filter-select" id="principalRemarksClass"
-                        data-principal-remarks-class>
+                        data-principal-remarks-class
+                        ${!remarksMetadataLoaded ? "disabled" : ""}>
                         <option value="">Select a class</option>${classOptions}
                     </select>
                 </label>
-                ${remarksData?.period
-                    ? `<span>${esc(remarksData.period.termName)} · ${esc(remarksData.period.academicYear)}</span>`
-                    : ""}
             </section>
+            ${remarksMetadataLoading ? `<section class="panel"><p>Loading academic years, terms, and classes…</p></section>` : ""}
+            ${remarksMetadataError
+                ? `<section class="panel"><p class="form-error" role="alert">${esc(remarksMetadataError.message || "Academic years, terms, and classes could not be loaded.")}</p><button class="button button-outline" type="button" data-principal-remarks-retry>Retry</button></section>`
+                : ""}
             ${remarksError
                 ? `<section class="panel"><p class="form-error" role="alert">${esc(remarksError.message || "Students could not be loaded.")}</p><button class="button button-outline" type="button" data-principal-remarks-retry>Retry</button></section>`
                 : ""}
             ${remarksLoading ? `<section class="panel"><p>Loading students…</p></section>` : ""}
-            ${remarksClassId && !remarksLoading && !remarksError
+            ${remarksAcademicYearId && remarksTermId && remarksClassId &&
+                !remarksLoading && !remarksError && !remarksMetadataLoading &&
+                !remarksMetadataError
                 ? `<section class="panel principal-remarks-list">
                     <div class="panel-heading"><div><h2>Students</h2><p>${students.length} students in this class.</p></div></div>
                     ${rows || `<p class="empty-state">No students are enrolled in this class for the selected reporting period.</p>`}
                 </section>`
                 : ""}
-            ${!remarksClassId && !remarksLoading && !remarksError
-                ? `<section class="panel"><p>Select a class to list its students and manage Principal's remarks.</p></section>`
+            ${remarksMetadataLoaded && !remarksMetadataError &&
+                (!remarksAcademicYearId || !remarksTermId || !remarksClassId) &&
+                !remarksLoading
+                ? `<section class="panel"><p>Select an academic year, reporting term, and class to list its students and manage Principal's remarks.</p></section>`
                 : ""}`;
-        if (!remarksData && !remarksLoading && !remarksError) loadAdminRemarks();
+        if (!remarksMetadataLoaded && !remarksMetadataLoading &&
+            !remarksMetadataError) loadRemarksMetadata();
+    }
+
+    async function loadRemarksMetadata() {
+        remarksMetadataLoading = true;
+        remarksMetadataError = null;
+        if (activeView === "marks") renderRemarks();
+        try {
+            const [, classes] = await Promise.all([
+                fetchAcademicCalendar(),
+                window.EaglesAuth.adminClasses()
+            ]);
+            remarksClasses = classes;
+            remarksMetadataLoaded = true;
+            if (remarksAcademicYearId &&
+                !academicYears.some(year => year.id === remarksAcademicYearId)) {
+                remarksAcademicYearId = "";
+                remarksTermId = "";
+                remarksClassId = "";
+            }
+        } catch (error) {
+            remarksMetadataError = error;
+        } finally {
+            remarksMetadataLoading = false;
+            if (activeView === "marks") renderRemarks();
+        }
+    }
+
+    function resetRemarksRoster() {
+        remarksRequest += 1;
+        remarksLoading = false;
+        remarksError = null;
+        remarksData = null;
+        remarksEditingKey = "";
+        if (remarksAcademicYearId && remarksTermId && remarksClassId) {
+            loadAdminRemarks();
+        } else {
+            renderRemarks();
+        }
     }
 
     async function loadAdminRemarks() {
+        if (!remarksAcademicYearId || !remarksTermId || !remarksClassId) return;
         const current = ++remarksRequest;
         remarksLoading = true;
         remarksError = null;
+        remarksData = null;
         if (activeView === "marks") renderRemarks();
         try {
             const payload = await window.EaglesAuth.adminReports({
+                academicYearId: remarksAcademicYearId,
                 termId: remarksTermId,
                 classId: remarksClassId
             });
             if (current !== remarksRequest) return;
             remarksData = payload;
-            if (!remarksTermId && payload.period) remarksTermId = payload.period.termId;
-            if (remarksClassId && !payload.classes.some(group =>
-                group.id === remarksClassId
-            )) remarksClassId = "";
         } catch (error) {
             if (current !== remarksRequest) return;
             remarksError = error;
@@ -1943,11 +2016,20 @@
     });
 
     content.addEventListener("change", event => {
+        if (event.target.matches("[data-principal-remarks-year]")) {
+            remarksAcademicYearId = event.target.value;
+            remarksTermId = "";
+            resetRemarksRoster();
+            return;
+        }
+        if (event.target.matches("[data-principal-remarks-term]")) {
+            remarksTermId = event.target.value;
+            resetRemarksRoster();
+            return;
+        }
         if (event.target.matches("[data-principal-remarks-class]")) {
             remarksClassId = event.target.value;
-            remarksEditingKey = "";
-            if (remarksClassId) loadAdminRemarks();
-            else renderRemarks();
+            resetRemarksRoster();
             return;
         }
         if (event.target.matches("[data-teacher-status-filter]")) {
@@ -2017,7 +2099,8 @@
         }
         const remarksRetry = event.target.closest("[data-principal-remarks-retry]");
         if (remarksRetry) {
-            await loadAdminRemarks();
+            if (remarksMetadataError) await loadRemarksMetadata();
+            else await loadAdminRemarks();
             return;
         }
         const saveRemarkButton = event.target.closest("[data-save-principal-remark]");

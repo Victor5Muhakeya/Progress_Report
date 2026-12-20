@@ -1934,7 +1934,7 @@ test("admin reports filter by class and build complete and incomplete report car
     await withServer(app, async baseUrl => {
         const headers = { Cookie: `eagles_session=${rawAdminToken}` };
         const classAReports = await fetch(
-            `${baseUrl}/api/admin/reports?termId=${termId}&classId=${classA}&search=Kato`,
+            `${baseUrl}/api/admin/reports?academicYearId=${yearId}&termId=${termId}&classId=${classA}&search=Kato`,
             { headers }
         );
         assert.equal(classAReports.status, 200);
@@ -1956,6 +1956,14 @@ test("admin reports filter by class and build complete and incomplete report car
         assert.ok(body.remarkStudents.some(student =>
             student.studentName === "No Subjects Student"
         ));
+        assert.ok(body.remarkStudents.every(student => student.classId === classA));
+        assert.equal(remarkRosterYears.at(-1), yearId);
+
+        const mismatchedPeriodReports = await fetch(
+            `${baseUrl}/api/admin/reports?academicYearId=${activeYearId}&termId=${termId}&classId=${classA}`,
+            { headers }
+        );
+        assert.equal(mismatchedPeriodReports.status, 404);
 
         const defaultPeriodReports = await fetch(
             `${baseUrl}/api/admin/reports?classId=${classA}`,
@@ -2056,6 +2064,8 @@ test("admin reports filter by class and build complete and incomplete report car
         );
         assert.equal(principalRemarkResponse.status, 200);
         assert.equal(principalRemarkWrites.length, 1);
+        assert.equal(principalRemarkWrites[0].parameters[2], yearId);
+        assert.equal(principalRemarkWrites[0].parameters[3], termId);
         assert.equal(principalRemarkWrites[0].parameters[5], "Promoted to Form 3.");
 
         const downloadHeaders = {
@@ -2204,6 +2214,9 @@ test("teacher pages keep result entry in My Results and avoid browser report sto
     assert.match(adminDashboard, /data-save-class-teacher-assignment/);
     assert.match(adminDashboard, /data-save-principal-remark/);
     assert.match(adminDashboard, /data-principal-remarks-class/);
+    assert.match(adminDashboard, /data-principal-remarks-year/);
+    assert.match(adminDashboard, /data-principal-remarks-term/);
+    assert.match(adminDashboard, /academicYearId: remarksAcademicYearId/);
     assert.match(adminDashboard, /data-edit-principal-remark/);
     assert.match(adminDashboard, /function renderCompletion/);
     const remarksView = adminDashboard
