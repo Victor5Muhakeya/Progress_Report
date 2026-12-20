@@ -181,6 +181,10 @@
 
     function renderTeacherReports() {
         const assignedClasses = data.classes.filter(item => item.isClassTeacher);
+        if (!assignedClasses.length) {
+            return `${heading("My Class Reports", "View every student's progress report for the class you are assigned to and save class-teacher remarks.")}
+                <section class="panel"><p>No class-teacher assignment is available for you in the active term. Ask the administrator to assign you as a form teacher to see progress reports here.</p></section>`;
+        }
         const classId = reportView.classId || assignedClasses[0]?.id || "";
         const classOptions = assignedClasses.map(item => `
             <option value="${escapeHtml(item.id)}" ${classId === item.id ? "selected" : ""}>
@@ -902,9 +906,6 @@
 
     function showView(view) {
         if (!data.teacher || !Object.prototype.hasOwnProperty.call(renderers, view)) return;
-        if (view === "reports" && !data.classes.some(item => item.isClassTeacher)) {
-            view = "overview";
-        }
         activeView = view;
         content.innerHTML = renderers[view]();
         viewCrumb.textContent = views[view];
@@ -957,8 +958,7 @@
             data.classes = Array.isArray(classes) ? classes : [];
             data.subjects = Array.isArray(subjects) ? subjects : [];
             data.students = Array.isArray(students) ? students : [];
-            navigation.querySelector('[data-view="reports"]').hidden =
-                !data.classes.some(item => item.isClassTeacher);
+            navigation.querySelector('[data-view="reports"]').hidden = false;
             const periodYear = data.academicYear?.label || "Not set";
             const periodTerm = data.term?.name || "Not set";
             document.getElementById("academicYear").textContent = periodYear;
