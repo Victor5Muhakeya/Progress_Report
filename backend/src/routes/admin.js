@@ -642,10 +642,37 @@ async function fetchAdminReportData(client, filters) {
             `${report.studentId}:${report.classId}:principal`
         ) || "";
     });
+    const reportsByStudentClass = new Map(
+        reports.map(report => [
+            `${report.studentId}:${report.classId}`,
+            report
+        ])
+    );
     remarkStudents.forEach(student => {
         student.principalRemark = reportRemarkByKey.get(
             `${student.studentId}:${student.classId}:principal`
         ) || "";
+        student.classTeacherRemark = reportRemarkByKey.get(
+            `${student.studentId}:${student.classId}:class_teacher`
+        ) || "";
+        const report = reportsByStudentClass.get(
+            `${student.studentId}:${student.classId}`
+        );
+        if (report) {
+            student.report = {
+                subjects: report.subjects,
+                averageMark: report.averageMark,
+                overallGrade: report.overallGrade,
+                overallPosition: report.overallPosition,
+                examinationStatus: report.examinationStatus,
+                isComplete: report.isComplete,
+                markedSubjectCount: report.markedSubjectCount,
+                expectedSubjectCount: report.expectedSubjectCount,
+                classTeacherName: classTeacherByClass.get(report.classId)
+                    ?.teacherName || "",
+                gradingCriteria
+            };
+        }
     });
     return {
         terms,

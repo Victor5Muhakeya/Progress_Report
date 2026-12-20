@@ -208,8 +208,16 @@ tbody tr:hover { background: #fbfcf9; }
 .principal-remarks-filter label { display: grid; width: min(360px, 100%); gap: 6px; color: var(--muted); font-size: 10px; font-weight: 700; }
 .principal-remarks-filter > span { color: var(--muted); font-size: 11px; }
 .principal-remarks-list { display: grid; gap: 10px; }
-.principal-remark-student { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px; border: 1px solid var(--line); border-radius: 5px; background: #fff; }
+.principal-remark-student { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 14px; border: 1px solid var(--line); border-radius: 5px; background: #fff; }
 .principal-remark-student-details { display: grid; min-width: 0; gap: 4px; }
+.principal-remark-report { margin-top: 6px; border: 1px solid #e2e8e2; border-radius: 4px; }
+.principal-remark-report table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.principal-remark-report th, .principal-remark-report td { padding: 5px 8px; border-bottom: 1px solid #edf1ed; text-align: left; }
+.principal-remark-report th { color: var(--muted); font-weight: 600; background: #f7faf7; }
+.principal-remark-report .teacher-progress-report-summary { display: flex; flex-wrap: wrap; gap: 14px; padding: 8px; font-size: 11px; }
+.principal-remark-report .teacher-progress-report-summary strong { display: block; color: var(--muted); font-size: 10px; font-weight: 600; }
+.principal-remark-report .teacher-progress-remark { margin-top: 8px; padding: 8px; background: #f7faf7; border-radius: 4px; font-size: 11px; }
+.principal-remark-report .teacher-progress-remark h3 { margin: 0 0 3px; font-size: 11px; }
 .principal-remark-student-details > strong { color: var(--ink); font-size: 13px; }
 .principal-remark-student-details > span, .principal-remark-empty { color: var(--muted); font-size: 10px; }
 .principal-remark-student-details p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

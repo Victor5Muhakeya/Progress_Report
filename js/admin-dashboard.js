@@ -1188,10 +1188,37 @@
             const key = `${student.studentId}:${student.classId}`;
             const editingRemark = remarksEditingKey === key;
             const savingRemark = remarksSavingKey === key;
+            const report = student.report;
+            const reportCard = report ? `
+                <div class="table-scroll principal-remark-report">
+                    <table>
+                        <caption class="sr-only">Subject results for ${esc(student.studentName)}</caption>
+                        <thead><tr><th>Learning area</th><th>Position</th><th>Mark</th><th>Grade</th><th>Remark</th></tr></thead>
+                        <tbody>${report.subjects.map(subject => `
+                            <tr><td>${esc(subject.subjectName)}</td>
+                                <td>${esc(subject.position ?? "—")}</td>
+                                <td>${subject.mark === null ? "—" : `${esc(subject.mark)}%`}</td>
+                                <td>${esc(subject.grade || "—")}</td>
+                                <td>${esc(subject.remark || "—")}</td></tr>`).join("")}</tbody>
+                    </table>
+                </div>
+                <div class="teacher-progress-report-summary">
+                    <span><strong>Average</strong>${report.averageMark === null ? "—" : `${esc(report.averageMark)}%`}</span>
+                    <span><strong>Overall grade</strong>${esc(report.overallGrade || "—")}</span>
+                    <span><strong>Class position</strong>${esc(report.overallPosition ?? "—")}</span>
+                    <span><strong>Result</strong>${esc(report.examinationStatus || "INCOMPLETE")}</span>
+                </div>
+                <section class="teacher-progress-remark">
+                    <h3>Class Teacher's Remarks</h3>
+                    <p>${esc(student.classTeacherRemark || "No class teacher's remark recorded.")}${report.classTeacherName
+                        ? ` <small>— ${esc(report.classTeacherName)}</small>` : ""}</p>
+                </section>`
+                : `<p class="principal-remark-empty">No submitted subject marks for this student in the selected term yet.</p>`;
             return `<article class="principal-remark-student" data-principal-remark-student="${esc(key)}">
                 <div class="principal-remark-student-details">
                     <strong>${esc(student.studentName)}</strong>
                     <span>${esc(student.admissionNumber)}</span>
+                    ${reportCard}
                     ${student.principalRemark
                         ? `<p>${esc(student.principalRemark)}</p>`
                         : `<p class="principal-remark-empty">No Principal's remark saved.</p>`}
