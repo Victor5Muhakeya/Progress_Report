@@ -288,6 +288,9 @@ tbody tr:hover { background: #fbfcf9; }
 .admin-report-management-assignment { display: grid; gap: 8px; }
 .admin-report-management label { display: grid; gap: 6px; color: var(--muted); font-size: 11px; font-weight: 700; }
 .admin-report-management .button { min-height: 40px; }
+.form-teacher-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.form-teacher-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 1px solid #d5ddd5; border-radius: 4px; font-size: 12px; }
+.form-teacher-row.empty { color: var(--muted); font-style: italic; border-style: dashed; }
 .admin-report-management textarea { min-height: 74px; resize: vertical; padding: 9px 10px; border: 1px solid #d5ded6; border-radius: 4px; background: #fff; color: var(--ink); font: inherit; }
 .admin-report-document { display: grid; justify-items: center; gap: 18px; width: min(190mm, 100%); }
 .admin-report-second-page { width: min(186mm, 100%); min-height: 273mm; margin: 0 auto; padding: 12mm; border: 1px solid #d5ddd5; background: white; color: #202b25; box-shadow: 0 8px 26px #14271a12; }

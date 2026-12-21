@@ -330,17 +330,19 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                     if (query.startsWith("SELECT id FROM classes WHERE id = $1 AND is_active")) {
                         return { rows: [{ id: parameters[0] }] };
                     }
-                    if (query.startsWith("SELECT DISTINCT ON (assignments.class_id)")) {
-                        return { rows: assignedClassId
-                            ? [{ classId: assignedClassId, teacherProfileId: teacherId }]
-                            : [] };
+                    if (query.startsWith("SELECT DISTINCT assignments.class_id AS \"classId\"")) {
+                        return { rows: assignedClassId ? [{ classId: assignedClassId }] : [] };
                     }
                     if (query.startsWith("SELECT coalesce(max(revision), 0)::integer + 1 AS revision")) {
                         return { rows: [{ revision: classTeacherWrites.length + 1 }] };
                     }
                     if (query.startsWith("INSERT INTO class_teacher_assignments")) {
-                        classTeacherWrites.push({ query, parameters });
-                        assignedClassId = parameters[3] ? parameters[0] : null;
+                        // The copy-forward SELECT (GROUP BY) is not counted as a
+                        // teacher write; only the explicit teacher row is.
+                        if (!query.includes("GROUP BY teacher_profile_id")) {
+                            classTeacherWrites.push({ query, parameters });
+                            assignedClassId = parameters[3] ? parameters[0] : null;
+                        }
                         return { rows: [{ id: `class-teacher-${classTeacherWrites.length}` }] };
                     }
                     if (query.includes("FROM teacher_profiles") && query.includes("FOR UPDATE")) {
@@ -440,11 +442,11 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
             });
             assert.equal(updatedSubjects.status, 200);
             assert.deepEqual((await updatedSubjects.json()).subjects.map(subject => subject.id), subjectIds.slice(0, 2));
-            assert.equal(classTeacherWrites.length, 3);
-            assert.equal(classTeacherWrites[1].parameters[0], formClassId);
-            assert.equal(classTeacherWrites[1].parameters[3], null);
-            assert.equal(classTeacherWrites[2].parameters[0], otherFormClassId);
-            assert.equal(classTeacherWrites[2].parameters[3], teacherId);
+            // Multi-form-teacher model: moving to another class only appends
+            // the new assignment; the previous assignment stays (no wipe).
+            assert.equal(classTeacherWrites.length, 2);
+            assert.equal(classTeacherWrites[1].parameters[0], otherFormClassId);
+            assert.equal(classTeacherWrites[1].parameters[3], teacherId);
 
             const unassignedClass = await nativeFetch(`${baseUrl}/api/admin/teachers/${teacherId}/subjects`, {
                 method: "PUT",
@@ -460,9 +462,7 @@ test("admin teacher creation assigns active-period subjects and requests a Supab
                 })
             });
             assert.equal(unassignedClass.status, 200);
-            assert.equal(classTeacherWrites.length, 4);
-            assert.equal(classTeacherWrites[3].parameters[0], otherFormClassId);
-            assert.equal(classTeacherWrites[3].parameters[3], null);
+            assert.equal(classTeacherWrites.length, 2);
 
             failInvite = true;
             const failedInvite = await nativeFetch(`${baseUrl}/api/admin/teachers`, {
@@ -1417,6 +1417,10 @@ test("teacher result entry links global subject assignments to enrolled classes 
                     if (query.startsWith('SELECT teacher_profile_id AS "teacherProfileId"')) {
                         return { rows: [{ teacherProfileId: assignedClassTeacherId }] };
                     }
+                    if (query.startsWith("SELECT 1 FROM class_teacher_assignments")) {
+                        return { rows: assignedClassTeacherId === parameters[3]
+                            ? [{ ok: 1 }] : [] };
+                    }
                     if (query.startsWith('SELECT enrollment.academic_year_id AS "academicYearId"')) {
                         return { rows: [{ academicYearId: yearId }] };
                     }
@@ -1901,7 +1905,11 @@ test("admin reports filter by class and build complete and incomplete report car
                         return { rows: [{ revision: 1 }] };
                     }
                     if (query.startsWith("INSERT INTO class_teacher_assignments")) {
-                        assignmentWrites.push({ query, parameters });
+                        // Only the explicit teacher-row INSERT is counted; the
+                        // copy-forward SELECT writes nothing in this scenario.
+                        if (!query.includes("GROUP BY teacher_profile_id")) {
+                            assignmentWrites.push({ query, parameters });
+                        }
                         return { rows: [{ id: "assignment-revision-id" }] };
                     }
                     if (query.startsWith("INSERT INTO student_report_remarks")) {
@@ -1912,6 +1920,13 @@ test("admin reports filter by class and build complete and incomplete report car
                         return { rows: [] };
                     }
                     if (query.startsWith('SELECT id AS "teacherProfileId"')) {
+                        return { rows: [] };
+                    }
+                    if (query.startsWith("SELECT assignments.class_id AS \"classId\"")) {
+                        return { rows: [] };
+                    }
+                    if (query.startsWith("SELECT 1\n                            FROM class_teacher_assignments") ||
+                        query.startsWith("SELECT 1 FROM class_teacher_assignments")) {
                         return { rows: [] };
                     }
                     if (query.startsWith("SELECT DISTINCT ON ( remarks.student_id")) {
@@ -2041,6 +2056,8 @@ test("admin reports filter by class and build complete and incomplete report car
             body: JSON.stringify(assignmentPayload)
         });
         assert.equal(assignedTeacher.status, 200);
+        // One explicit teacher row; the copy-forward SELECT writes nothing
+        // because there is no previous revision yet.
         assert.equal(assignmentWrites.length, 1);
         assert.equal(assignmentWrites[0].parameters[3], assignmentPayload.teacherProfileId);
 
@@ -2545,4 +2562,527 @@ test("admin and performance pages use live APIs without demo persistence", async
     assert.doesNotMatch(dashboard, /AdminData|localStorage|DEMO|demo records/i);
     assert.doesNotMatch(analysis, /localStorage|sessionStorage|DEMO|sample data/i);
     assert.doesNotMatch(html, /admin-data\.js|DEMO RECORDS|Reset demo data/);
+});
+
+// ---------------------------------------------------------------------------
+// Multiple form teachers per class + multiple administrators
+// ---------------------------------------------------------------------------
+
+function createMultiTeacherPool({ adminToken, adminCsrf, teacherTokens }) {
+    const assignmentRows = []; // append-only log of class_teacher_assignments
+    const adminRows = [
+        { id: "admin-user-1", email: "admin1@example.test", display_name: "First Admin", is_active: true, password_hash: "argon2$first" }
+    ];
+    let nextRevision = 1;
+    const remarkWrites = [];
+
+    function latestRevisionFor(classId, yearId, termId) {
+        let latest = 0;
+        assignmentRows.forEach(row => {
+            if (row.class_id === classId && row.academic_year_id === yearId &&
+                row.term_id === termId && row.revision > latest) {
+                latest = row.revision;
+            }
+        });
+        return latest;
+    }
+
+    function currentTeachersFor(classId, yearId, termId) {
+        const latest = latestRevisionFor(classId, yearId, termId);
+        if (!latest) return [];
+        return assignmentRows
+            .filter(row => row.class_id === classId &&
+                row.academic_year_id === yearId && row.term_id === termId &&
+                row.revision === latest && row.teacher_profile_id)
+            .map(row => row.teacher_profile_id);
+    }
+
+    function sessionFor(tokenHash) {
+        if (tokenHash === hashOpaqueToken(adminToken)) {
+            return { role: "admin", userId: "admin-user-1", csrf: adminCsrf };
+        }
+        const teacher = teacherTokens.find(entry => hashOpaqueToken(entry.token) === tokenHash);
+        return teacher
+            ? { role: "teacher", userId: teacher.userId, teacherProfileId: teacher.teacherProfileId, csrf: teacher.csrf }
+            : null;
+    }
+
+    const pool = {
+        async query(sql, parameters = []) {
+            const query = sql.replace(/\s+/g, " ").trim();
+            if (query.includes("FROM teacher_auth_sessions AS sessions")) {
+                const teacher = teacherTokens.find(entry =>
+                    hashOpaqueToken(entry.token) === parameters[0]);
+                if (!teacher) return { rows: [] };
+                return { rows: [{
+                    id: `teacher-session-${teacher.teacherProfileId}`,
+                    teacher_profile_id: teacher.teacherProfileId,
+                    expires_at: new Date(Date.now() + 60_000),
+                    last_used_at: new Date(Date.now() - 1000),
+                    revoked_at: null,
+                    csrf_token_hash: hashOpaqueToken(teacher.csrf),
+                    email: `${teacher.teacherProfileId}@example.test`,
+                    first_name: "Test",
+                    last_name: "Teacher",
+                    phone: null,
+                    staff_id: null,
+                    status: "active"
+                }] };
+            }
+            if (query.includes("UPDATE teacher_auth_sessions")) {
+                return { rows: [{ id: "teacher-session" }] };
+            }
+            if (query.includes("FROM auth_sessions AS s")) {
+                const session = sessionFor(parameters[0]);
+                if (!session) return { rows: [] };
+                return { rows: [{
+                    id: "session-id",
+                    created_at: new Date(Date.now() - 1000),
+                    expires_at: new Date(Date.now() + 60_000),
+                    last_used_at: new Date(Date.now() - 1000),
+                    revoked_at: null,
+                    csrf_token_hash: hashOpaqueToken(session.csrf),
+                    user_id: session.userId,
+                    email: session.role === "admin" ? "admin1@example.test" : "teacher@example.test",
+                    display_name: session.role === "admin" ? "First Admin" : "Teacher",
+                    role: session.role,
+                    is_active: true
+                }] };
+            }
+            if (query.includes("UPDATE auth_sessions") && query.includes("last_used_at")) {
+                return { rows: [{ id: "session-id" }] };
+            }
+            if (query.startsWith("SELECT count(*)::integer AS \"activeCount\"")) {
+                return { rows: [{ activeCount: adminRows.filter(admin => admin.is_active).length }] };
+            }
+            if (query.startsWith("UPDATE auth_sessions SET revoked_at = $2")) {
+                return { rows: [] };
+            }
+            if (query.startsWith("SELECT users.id, users.email")) {
+                return { rows: adminRows.map(admin => ({
+                    id: admin.id,
+                    email: admin.email,
+                    displayName: admin.display_name,
+                    isActive: admin.is_active,
+                    createdAt: new Date()
+                })) };
+            }
+            if (query.startsWith("INSERT INTO users")) {
+                const email = parameters[0].toLowerCase();
+                if (adminRows.some(admin => admin.email.toLowerCase() === email)) {
+                    const error = new Error("duplicate");
+                    error.code = "23505";
+                    error.constraint = "users_email_lower_uq";
+                    throw error;
+                }
+                const admin = {
+                    id: `admin-user-${adminRows.length + 1}`,
+                    email,
+                    display_name: parameters[1],
+                    is_active: parameters[2],
+                    password_hash: null
+                };
+                adminRows.push(admin);
+                return { rows: [{ id: admin.id, email: admin.email, displayName: admin.display_name, isActive: admin.is_active }] };
+            }
+            if (query.startsWith("UPDATE users") && query.includes("SET is_active = $2")) {
+                const admin = adminRows.find(entry => entry.id === parameters[0]);
+                if (!admin) return { rows: [] };
+                admin.is_active = parameters[1];
+                return { rows: [{ id: admin.id, email: admin.email, displayName: admin.display_name, isActive: admin.is_active }] };
+            }
+            if (query.startsWith("INSERT INTO class_teacher_assignments")) {
+                if (query.includes("GROUP BY teacher_profile_id")) {
+                    // Copy-forward params: classId, yearId, termId, revision,
+                    // assignedBy, incomingTeacher, excludeTeacher.
+                    const [cfClass, cfYear, cfTerm, cfRevision, cfBy] = parameters;
+                    const previous = latestRevisionFor(cfClass, cfYear, cfTerm);
+                    assignmentRows
+                        .filter(row => row.class_id === cfClass &&
+                            row.academic_year_id === cfYear && row.term_id === cfTerm &&
+                            row.revision === previous && row.teacher_profile_id &&
+                            row.teacher_profile_id !== parameters[6] &&
+                            row.teacher_profile_id !== parameters[5])
+                        .map(row => row.teacher_profile_id)
+                        .filter((teacher, index, all) => all.indexOf(teacher) === index)
+                        .forEach(teacher => assignmentRows.push({
+                            class_id: cfClass,
+                            academic_year_id: cfYear,
+                            term_id: cfTerm,
+                            teacher_profile_id: teacher,
+                            revision: cfRevision,
+                            assigned_by_user_id: cfBy
+                        }));
+                    if (cfRevision >= nextRevision) nextRevision = cfRevision + 1;
+                    return { rows: [] };
+                }
+                const [classId, yearId, termId, teacherProfileId, revision, assignedByUserId] = parameters;
+                const exists = assignmentRows.some(row =>
+                    row.class_id === classId && row.academic_year_id === yearId &&
+                    row.term_id === termId && row.teacher_profile_id === teacherProfileId &&
+                    row.revision === revision);
+                if (!exists) {
+                    assignmentRows.push({
+                        class_id: classId,
+                        academic_year_id: yearId,
+                        term_id: termId,
+                        teacher_profile_id: teacherProfileId,
+                        revision,
+                        assigned_by_user_id: assignedByUserId
+                    });
+                    if (revision >= nextRevision) nextRevision = revision + 1;
+                }
+                return { rows: [{ id: "assignment-id" }] };
+            }
+            if (query.startsWith("INSERT INTO student_report_remarks")) {
+                remarkWrites.push({ parameters });
+                return { rows: [{ id: "remark-id" }] };
+            }
+            return { rows: [] };
+        },
+        async connect() {
+            return {
+                async query(sql, parameters = []) {
+                    const query = sql.replace(/\s+/g, " ").trim();
+                    if (["BEGIN", "COMMIT", "ROLLBACK"].includes(query) ||
+                        query.startsWith("SELECT set_config")) return { rows: [] };
+                    if (query.startsWith("SELECT pg_advisory_xact_lock")) return { rows: [] };
+                    if (query.startsWith("SELECT classes.id AS \"classId\"")) {
+                        return { rows: [{ classId: parameters[0], academicYearId: "year-1" }] };
+                    }
+                    if (query.startsWith("SELECT id FROM teacher_profiles")) {
+                        return { rows: [{ id: parameters[0] }] };
+                    }
+                    if (query.startsWith("SELECT coalesce(max(revision), 0)::integer + 1 AS revision")) {
+                        return { rows: [{ revision: nextRevision }] };
+                    }
+                    if (query.startsWith("INSERT INTO class_teacher_assignments")) {
+                        if (query.includes("GROUP BY teacher_profile_id")) {
+                            // Copy-forward params: classId, yearId, termId,
+                            // revision, assignedBy, incoming, exclude.
+                            const [cfClass, cfYear, cfTerm, cfRevision, cfBy] = parameters;
+                            const previous = latestRevisionFor(cfClass, cfYear, cfTerm);
+                            assignmentRows
+                                .filter(row => row.class_id === cfClass &&
+                                    row.academic_year_id === cfYear && row.term_id === cfTerm &&
+                                    row.revision === previous && row.teacher_profile_id &&
+                                    row.teacher_profile_id !== parameters[6] &&
+                                    row.teacher_profile_id !== parameters[5])
+                                .map(row => row.teacher_profile_id)
+                                .filter((teacher, index, all) => all.indexOf(teacher) === index)
+                                .forEach(teacher => assignmentRows.push({
+                                    class_id: cfClass,
+                                    academic_year_id: cfYear,
+                                    term_id: cfTerm,
+                                    teacher_profile_id: teacher,
+                                    revision: cfRevision,
+                                    assigned_by_user_id: cfBy
+                                }));
+                            if (cfRevision >= nextRevision) nextRevision = cfRevision + 1;
+                            return { rows: [] };
+                        }
+                        const [classId, yearId, termId, teacherProfileId, revision, assignedByUserId] = parameters;
+                        const exists = assignmentRows.some(row =>
+                            row.class_id === classId && row.academic_year_id === yearId &&
+                            row.term_id === termId && row.teacher_profile_id === teacherProfileId &&
+                            row.revision === revision);
+                        if (!exists) {
+                            assignmentRows.push({
+                                class_id: classId,
+                                academic_year_id: yearId,
+                                term_id: termId,
+                                teacher_profile_id: teacherProfileId,
+                                revision,
+                                assigned_by_user_id: assignedByUserId
+                            });
+                            if (revision >= nextRevision) nextRevision = revision + 1;
+                        }
+                        return { rows: [{ id: "assignment-id" }] };
+                    }
+                    if (query.startsWith("SELECT enrollment.academic_year_id AS \"academicYearId\"")) {
+                        return { rows: [{ academicYearId: "year-1" }] };
+                    }
+                    if (query.startsWith("INSERT INTO student_report_remarks")) {
+                        remarkWrites.push({ parameters });
+                        return { rows: [{ id: "remark-id" }] };
+                    }
+                    // membership check used by teacher remarks PUT and reports GET
+                    if (query.startsWith("SELECT 1 FROM class_teacher_assignments")) {
+                        const [classId, yearId, termId, teacherProfileId] = parameters;
+                        const teachers = currentTeachersFor(classId, yearId, termId);
+                        return teachers.includes(teacherProfileId)
+                            ? { rows: [{ ok: 1 }] }
+                            : { rows: [] };
+                    }
+                    // assignment rows for reports / class teacher listing
+                    if (query.startsWith("SELECT classes.id AS \"classId\",\n                           classes.name AS \"className\"") ||
+                        query.includes("string_agg(profiles.full_name")) {
+                        const [classId, yearId, termId, teacherProfileId] = parameters;
+                        const teachers = currentTeachersFor(classId, yearId, termId);
+                        if (!teachers.includes(teacherProfileId)) return { rows: [] };
+                        return { rows: [{
+                            classId,
+                            className: "Form 1A",
+                            stream: "A",
+                            termId,
+                            termName: "Term 1",
+                            academicYearId: yearId,
+                            academicYear: "2026/2027",
+                            classTeacherName: teachers.join(", ")
+                        }] };
+                    }
+                    if (query.startsWith("SELECT assignments.class_id AS \"classId\"")) {
+                        const [yearId, termId] = parameters;
+                        const rows = [];
+                        new Set(assignmentRows.map(row => `${row.class_id}`)).forEach(classId => {
+                            currentTeachersFor(classId, yearId, termId).forEach(teacherProfileId => {
+                                rows.push({
+                                    classId,
+                                    teacherProfileId,
+                                    teacherName: `Teacher ${teacherProfileId.slice(0, 6)}`
+                                });
+                            });
+                        });
+                        return { rows };
+                    }
+                    if (query.startsWith("WITH enrolled AS")) return { rows: [] };
+                    if (query.startsWith("SELECT id FROM classes WHERE id")) {
+                        return { rows: [{ id: parameters[0] }] };
+                    }
+                    if (query.startsWith("SELECT user_id AS \"userId\"")) {
+                        return { rows: [{ userId: "teacher-user-1" }] };
+                    }
+                    return { rows: [] };
+                },
+                release() {}
+            };
+        },
+        _state: { get assignmentRows() { return assignmentRows; }, currentTeachersFor, remarkWrites, adminRows }
+    };
+    return pool;
+}
+
+test("two form teachers for the same class can both save remarks", async () => {
+    const simeon = {
+        token: "teacher-token-simeon",
+        userId: "teacher-user-simeon",
+        teacherProfileId: "7b2f2cf7-3333-4c3c-8c5c-00000000001c",
+        csrf: "csrf-simeon"
+    };
+    const chisomo = {
+        token: "teacher-token-chisomo",
+        userId: "teacher-user-chisomo",
+        teacherProfileId: "8b2f2cf7-4444-4d4d-8d5d-00000000001d",
+        csrf: "csrf-chisomo"
+    };
+    const pool = createMultiTeacherPool({
+        adminToken: "admin-token-raw",
+        adminCsrf: "admin-csrf",
+        teacherTokens: [simeon, chisomo]
+    });
+    const app = createApp({
+        appConfig: { nodeEnv: "development", frontendOrigins: ["http://localhost:5501"] },
+        poolProvider: () => pool
+    });
+
+    await withServer(app, async baseUrl => {
+        const adminHeaders = {
+            Origin: "http://localhost:5501",
+            Cookie: "eagles_session=admin-token-raw",
+            "X-CSRF-Token": "admin-csrf",
+            "Content-Type": "application/json"
+        };
+        const classId = "5b2f2cf7-1111-4a2a-8a5a-00000000001a";
+        const termId = "6b2f2cf7-2222-4b2b-8b5b-00000000001b";
+
+        // Assign Simeon, then Chisomo — the first must survive.
+        const put1 = await fetch(`${baseUrl}/api/admin/class-teacher-assignments`, {
+            method: "PUT", headers: adminHeaders,
+            body: JSON.stringify({ classId, termId, teacherProfileId: simeon.teacherProfileId })
+        });
+        assert.equal(put1.status, 200, "first PUT: " + await put1.text());
+        const put2 = await fetch(`${baseUrl}/api/admin/class-teacher-assignments`, {
+            method: "PUT", headers: adminHeaders,
+            body: JSON.stringify({ classId, termId, teacherProfileId: chisomo.teacherProfileId })
+        });
+        assert.equal(put2.status, 200, "second PUT: " + await put2.text());
+        const current = pool._state.currentTeachersFor(classId, "year-1", termId);
+        assert.ok(current.includes(simeon.teacherProfileId), "Simeon must remain a form teacher");
+        assert.ok(current.includes(chisomo.teacherProfileId), "Chisomo must be a form teacher");
+
+        // Both can save class-teacher remarks for the same student.
+        const simeonRemark = await fetch(`${baseUrl}/api/teacher/class-teacher-remarks/9b2f2cf7-5555-4e4e-8e5e-00000000001e`, {
+            method: "PUT",
+            headers: {
+                Origin: "http://localhost:5501",
+                Cookie: `eagles_teacher_session=${simeon.token}`,
+                "X-CSRF-Token": simeon.csrf,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ classId, termId, remark: "Well done." })
+        });
+        assert.equal(simeonRemark.status, 200);
+
+        const chisomoEdit = await fetch(`${baseUrl}/api/teacher/class-teacher-remarks/9b2f2cf7-5555-4e4e-8e5e-00000000001e`, {
+            method: "PUT",
+            headers: {
+                Origin: "http://localhost:5501",
+                Cookie: `eagles_teacher_session=${chisomo.token}`,
+                "X-CSRF-Token": chisomo.csrf,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ classId, termId, remark: "Excellent progress." })
+        });
+        assert.equal(chisomoEdit.status, 200);
+        assert.equal(pool._state.remarkWrites.length, 2);
+        assert.equal(pool._state.remarkWrites[1].parameters[5], "Excellent progress.");
+    });
+});
+
+test("removing one form teacher leaves the other in place", async () => {
+    const simeon = {
+        token: "teacher-token-simeon",
+        userId: "teacher-user-simeon",
+        teacherProfileId: "7b2f2cf7-3333-4c3c-8c5c-00000000001c",
+        csrf: "csrf-simeon"
+    };
+    const chisomo = {
+        token: "teacher-token-chisomo",
+        userId: "teacher-user-chisomo",
+        teacherProfileId: "8b2f2cf7-4444-4d4d-8d5d-00000000001d",
+        csrf: "csrf-chisomo"
+    };
+    const pool = createMultiTeacherPool({
+        adminToken: "admin-token-raw",
+        adminCsrf: "admin-csrf",
+        teacherTokens: [simeon, chisomo]
+    });
+    const app = createApp({
+        appConfig: { nodeEnv: "development", frontendOrigins: ["http://localhost:5501"] },
+        poolProvider: () => pool
+    });
+
+    await withServer(app, async baseUrl => {
+        const adminHeaders = {
+            Origin: "http://localhost:5501",
+            Cookie: "eagles_session=admin-token-raw",
+            "X-CSRF-Token": "admin-csrf",
+            "Content-Type": "application/json"
+        };
+        const classId = "5b2f2cf7-1111-4a2a-8a5a-00000000001a";
+        const termId = "6b2f2cf7-2222-4b2b-8b5b-00000000001b";
+        const put1 = await fetch(`${baseUrl}/api/admin/class-teacher-assignments`, {
+            method: "PUT", headers: adminHeaders,
+            body: JSON.stringify({ classId, termId, teacherProfileId: simeon.teacherProfileId })
+        });
+        assert.equal(put1.status, 200, "first PUT: " + await put1.text());
+        const put2 = await fetch(`${baseUrl}/api/admin/class-teacher-assignments`, {
+            method: "PUT", headers: adminHeaders,
+            body: JSON.stringify({ classId, termId, teacherProfileId: chisomo.teacherProfileId })
+        });
+        assert.equal(put2.status, 200, "second PUT: " + await put2.text());
+        const rowsBefore = pool._state.assignmentRows.length;
+
+        const removal = await fetch(`${baseUrl}/api/admin/class-teacher-assignments`, {
+            method: "DELETE", headers: adminHeaders,
+            body: JSON.stringify({ classId, termId, teacherProfileId: simeon.teacherProfileId })
+        });
+        assert.equal(removal.status, 200);
+
+        const current = pool._state.currentTeachersFor(classId, "year-1", termId);
+        assert.ok(!current.includes(simeon.teacherProfileId), "Simeon must be removed");
+        assert.ok(current.includes(chisomo.teacherProfileId), "Chisomo must remain a form teacher");
+        // Append-only: history rows are preserved, a new snapshot is added.
+        assert.ok(pool._state.assignmentRows.length > rowsBefore);
+    });
+});
+
+test("second admin can login and create a third admin", async () => {
+    const pool = createMultiTeacherPool({
+        adminToken: "admin-token-raw",
+        adminCsrf: "admin-csrf",
+        teacherTokens: []
+    });
+    const app = createApp({
+        appConfig: {
+            nodeEnv: "development",
+            frontendOrigins: ["http://localhost:5501"],
+            supabaseUrl: "https://school.example.test",
+            supabaseAnonKey: "test-anon-key",
+            supabaseServiceRoleKey: "test-service-role"
+        },
+        poolProvider: () => pool
+    });
+
+    await withServer(app, async baseUrl => {
+        const adminHeaders = {
+            Origin: "http://localhost:5501",
+            Cookie: "eagles_session=admin-token-raw",
+            "X-CSRF-Token": "admin-csrf",
+            "Content-Type": "application/json"
+        };
+        const created = await fetch(`${baseUrl}/api/admin/admins`, {
+            method: "POST", headers: adminHeaders,
+            body: JSON.stringify({
+                firstName: "Second",
+                lastName: "Admin",
+                email: "admin2@example.test",
+                phone: ""
+            })
+        });
+        assert.equal(created.status, 201);
+
+        const list = await fetch(`${baseUrl}/api/admin/admins`, { headers: adminHeaders });
+        assert.equal(list.status, 200);
+        const { admins } = await list.json();
+        assert.equal(admins.length, 2);
+        assert.ok(admins.some(admin => admin.email === "admin2@example.test"));
+    });
+});
+
+test("non-admin cannot call /admin/admins", async () => {
+    const simeon = {
+        token: "teacher-token-simeon",
+        userId: "teacher-user-simeon",
+        teacherProfileId: "7b2f2cf7-3333-4c3c-8c5c-00000000001c",
+        csrf: "csrf-simeon"
+    };
+    const pool = createMultiTeacherPool({
+        adminToken: "admin-token-raw",
+        adminCsrf: "admin-csrf",
+        teacherTokens: [simeon]
+    });
+    const app = createApp({
+        appConfig: {
+            nodeEnv: "development",
+            frontendOrigins: ["http://localhost:5501"],
+            supabaseUrl: "https://school.example.test",
+            supabaseAnonKey: "test-anon-key",
+            supabaseServiceRoleKey: "test-service-role"
+        },
+        poolProvider: () => pool
+    });
+
+    await withServer(app, async baseUrl => {
+        const list = await fetch(`${baseUrl}/api/admin/admins`, {
+            headers: { Cookie: `eagles_session=${simeon.token}` }
+        });
+        assert.equal(list.status, 401);
+
+        const create = await fetch(`${baseUrl}/api/admin/admins`, {
+            method: "POST",
+            headers: {
+                Origin: "http://localhost:5501",
+                Cookie: `eagles_session=${simeon.token}`,
+                "X-CSRF-Token": simeon.csrf,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                firstName: "Sneaky",
+                lastName: "Teacher",
+                email: "sneaky@example.test"
+            })
+        });
+        assert.equal(create.status, 401);
+    });
 });

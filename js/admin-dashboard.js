@@ -92,12 +92,17 @@
     let reportRequest = 0;
     let classTeacherAssignmentSaving = false;
     let principalRemarkSaving = false;
+    let adminRecords = [];
+    let adminRecordsLoaded = false;
+    let adminRecordsLoading = false;
+    let adminRecordsError = null;
     let toastTimer;
     let editing = null;
 
     const views = {
         overview: { title: "Dashboard overview", description: "A live snapshot of school statistics and saved results." },
         teachers: { title: "Teachers management", description: "Create staff profiles, assign subjects for the active term, and send Supabase email invitations." },
+        admins: { title: "Administrators management", description: "Create additional administrators with the same dashboard access and manage their active status." },
         students: { title: "Students management", description: "Manage learner profiles and their single current class assignment." },
         classes: { title: "Classes management", description: "Manage classes saved in the school database." },
         subjects: { title: "Subjects management", description: "Maintain the subject catalogue and the forms in which subjects are offered." },
@@ -707,6 +712,96 @@
                 <thead><tr><th>Teacher</th><th>Email &amp; phone</th><th>Active-term subjects</th><th>Status</th><th></th></tr></thead>
                 <tbody>${rows || `<tr><td class="empty-state" colspan="5">${visibleTeachers.length ? "No teacher records yet." : "No teachers match this status filter."}</td></tr>`}</tbody>
             </table></div></div>`;
+    }
+
+    function renderAdmins() {
+        if (!adminRecordsLoaded && !adminRecordsError) {
+            content.innerHTML = `${heading("admins")}<section class="panel"><p>Loading administrators…</p></section>`;
+            loadAdminRecords();
+            return;
+        }
+        if (adminRecordsError) {
+            content.innerHTML = `${heading("admins")}<section class="panel"><h2>Administrators unavailable</h2><p>${esc(adminRecordsError.message)}</p><button class="button button-primary" type="button" data-admin-retry>Retry</button></section>`;
+            return;
+        }
+        const rows = adminRecords.map(admin => `<tr>
+            <td><span class="primary-cell">${esc(admin.displayName || "Administrator")}</span></td>
+            <td>${esc(admin.email)}</td>
+            <td><span class="status-pill ${admin.isActive ? "active" : "inactive"}">${admin.isActive ? "active" : "inactive"}</span></td>
+            <td>
+                ${admin.isActive
+                    ? `<button class="text-action" type="button" data-admin-deactivate="${esc(admin.id)}">Deactivate</button>`
+                    : `<button class="text-action" type="button" data-admin-activate="${esc(admin.id)}">Activate</button>`}
+            </td>
+        </tr>`).join("");
+        content.innerHTML = `${heading("admins")}
+            <section class="panel" aria-labelledby="createAdminHeading">
+                <div class="panel-heading"><div><h2 id="createAdminHeading">Add administrator</h2><p>Creates an administrator account with the same dashboard access and sends a sign-in link by email.</p></div></div>
+                <form id="adminCreateForm" novalidate>
+                    <div class="form-grid">
+                        <div class="form-field"><label for="adminFirstName">First name</label><input class="form-control" id="adminFirstName" name="firstName" required maxlength="100"></div>
+                        <div class="form-field"><label for="adminLastName">Last name</label><input class="form-control" id="adminLastName" name="lastName" required maxlength="100"></div>
+                        <div class="form-field"><label for="adminEmail">Email</label><input class="form-control" id="adminEmail" name="email" type="email" required maxlength="320"></div>
+                        <div class="form-field"><label for="adminPhone">Phone</label><input class="form-control" id="adminPhone" name="phone" type="tel" maxlength="64"></div>
+                    </div>
+                    <p class="form-error" id="adminFormError" role="alert"></p>
+                    <button class="button button-primary" type="submit">Create administrator &amp; send invite</button>
+                </form>
+            </section>
+            <section class="section-heading"><h2>Administrators</h2><span class="section-note">${adminRecords.length} accounts</span></section>
+            <div class="table-card"><div class="table-scroll"><table>
+                <thead><tr><th>Administrator</th><th>Email</th><th>Status</th><th></th></tr></thead>
+                <tbody>${rows || '<tr><td class="empty-state" colspan="4">No administrator accounts yet.</td></tr>'}</tbody>
+            </table></div></div>`;
+    }
+
+    async function loadAdminRecords() {
+        if (adminRecordsLoading) return;
+        adminRecordsLoading = true;
+        adminRecordsError = null;
+        try {
+            adminRecords = await window.EaglesAuth.admins();
+            adminRecordsLoaded = true;
+        } catch (error) {
+            adminRecordsError = error;
+        } finally {
+            adminRecordsLoading = false;
+            if (activeView === "admins") renderAdmins();
+        }
+    }
+
+    async function createAdminFromForm(event) {
+        event.preventDefault();
+        const form = event.target;
+        const errorElement = document.getElementById("adminFormError");
+        const submitButton = form.querySelector("button[type='submit']");
+        const values = {
+            firstName: form.elements.namedItem("firstName").value.trim(),
+            lastName: form.elements.namedItem("lastName").value.trim(),
+            email: form.elements.namedItem("email").value.trim(),
+            phone: form.elements.namedItem("phone").value.trim()
+        };
+        if (!values.firstName || !values.lastName || !values.email) {
+            errorElement.textContent = "First name, last name and email are required.";
+            return;
+        }
+        errorElement.textContent = "";
+        submitButton.disabled = true;
+        try {
+            const result = await window.EaglesAuth.createAdmin(values);
+            adminRecordsLoaded = false;
+            form.reset();
+            await loadAdminRecords();
+            if (result.emailSent === false) {
+                showToast(`Sign-in link could not be sent: ${result.emailError || "Unknown Supabase Auth error."}`);
+            } else {
+                showToast(result.message || "Administrator created.");
+            }
+        } catch (error) {
+            errorElement.textContent = error.message || "Administrator could not be created.";
+        } finally {
+            submitButton.disabled = false;
+        }
     }
 
     function openTeacherSubjectEditor(teacher) {
@@ -1594,20 +1689,26 @@
             <option value="${esc(subject.id)}" ${reportFilters.subjectId === subject.id ? "selected" : ""}>
                 ${esc(subject.name)}
             </option>`).join("");
-        const classTeacherOptions = (reportData?.classTeachers || []).map(teacher => `
-            <option value="${esc(teacher.teacherProfileId)}"
-                ${selected?.classTeacherId === teacher.teacherProfileId ? "selected" : ""}>
-                ${esc(teacher.teacherName)}
-            </option>`).join("");
-        const selectedTeacherIsAvailable = (reportData?.classTeachers || []).some(teacher =>
-            teacher.teacherProfileId === selected?.classTeacherId
-        );
-        const unavailableClassTeacherOption = selected?.classTeacherId &&
-            !selectedTeacherIsAvailable
-            ? `<option value="${esc(selected.classTeacherId)}" selected disabled>
-                ${esc(selected.classTeacherName || "Unavailable class teacher")}
-            </option>`
-            : "";
+        // A class can have several form teachers at the same time.
+        const currentClassTeachers = (reportData?.classTeacherAssignments || [])
+            .filter(assignment => assignment.classId === selected?.classId);
+        const assignedTeacherIds = new Set(currentClassTeachers.map(assignment =>
+            assignment.teacherProfileId));
+        const classTeacherOptions = (reportData?.classTeachers || [])
+            .filter(teacher => !assignedTeacherIds.has(teacher.teacherProfileId))
+            .map(teacher => `
+                <option value="${esc(teacher.teacherProfileId)}">${esc(teacher.teacherName)}</option>`
+            ).join("");
+        const unavailableClassTeacherOption = "";
+        const classTeacherRows = currentClassTeachers.length
+            ? currentClassTeachers.map(assignment => `
+                <li class="form-teacher-row">
+                    <span>${esc(assignment.teacherName || "Unassigned")}</span>
+                    <button class="button button-outline button-small" type="button"
+                        data-remove-form-teacher="${esc(assignment.teacherProfileId)}"
+                        ${classTeacherAssignmentSaving || reportLoading ? "disabled" : ""}>Remove</button>
+                </li>`).join("")
+            : '<li class="form-teacher-row empty">No form teacher assigned yet.</li>';
         const reportRows = reports.map(report => `
             <tr>
                 <td><input type="checkbox" aria-label="Select ${esc(report.studentName)} for printing"
@@ -1652,16 +1753,18 @@
                 ${renderAdminReportCard(selected)}
                 <section class="admin-report-management no-print" aria-label="Report remarks and class teacher">
                     <div class="admin-report-management-assignment">
-                        <label for="reportClassTeacher">Class teacher for ${esc(selected.className)},
-                            ${esc(selected.academicYear)} · ${esc(selected.termName)}
+                        <p><strong>Form teachers for ${esc(selected.className)},
+                            ${esc(selected.academicYear)} · ${esc(selected.termName)}</strong></p>
+                        <ul class="form-teacher-list" data-form-teacher-list>${classTeacherRows}</ul>
+                        <label for="reportClassTeacher">Add a form teacher
                             <select class="filter-select" id="reportClassTeacher" data-class-teacher-select
                                 ${classTeacherAssignmentSaving ? "disabled" : ""}>
-                                <option value="">Unassigned</option>${unavailableClassTeacherOption}${classTeacherOptions}
+                                <option value="">Choose a teacher</option>${unavailableClassTeacherOption}${classTeacherOptions}
                             </select>
                         </label>
                         <button class="button button-outline" type="button" data-save-class-teacher-assignment
                             ${classTeacherAssignmentSaving || reportLoading ? "disabled" : ""}>
-                            ${classTeacherAssignmentSaving ? "Saving…" : "Save class teacher"}
+                            ${classTeacherAssignmentSaving ? "Saving…" : "Add form teacher"}
                         </button>
                     </div>
                     <label class="admin-report-principal-editor">
@@ -2018,6 +2121,7 @@
         switch (activeView) {
             case "overview": renderOverview(); break;
             case "teachers": renderTeachers(); break;
+            case "admins": renderAdmins(); break;
             case "students": renderStudents(); break;
             case "classes": renderClasses(); break;
             case "subjects": renderSubjects(); break;
@@ -2177,6 +2281,17 @@
             );
             const teacherSelect = content.querySelector("[data-class-teacher-select]");
             if (!report || !teacherSelect) return;
+            if (!teacherSelect.value) {
+                showToast("Choose a teacher to add as form teacher.");
+                return;
+            }
+            const alreadyAssigned = (reportData?.classTeacherAssignments || [])
+                .some(assignment => assignment.classId === report.classId &&
+                    assignment.teacherProfileId === teacherSelect.value);
+            if (alreadyAssigned) {
+                showToast("That teacher is already a form teacher for this class.");
+                return;
+            }
             classTeacherAssignmentSaving = true;
             renderCompletion();
             try {
@@ -2192,6 +2307,34 @@
                 classTeacherAssignmentSaving = false;
                 renderCompletion();
                 showToast(error.message || "Class teacher assignment could not be saved.");
+            }
+            return;
+        }
+        const removeFormTeacher = event.target.closest("[data-remove-form-teacher]");
+        if (removeFormTeacher) {
+            const report = (reportData?.reports || []).find(item =>
+                `${item.studentId}:${item.classId}` === reportSelectedKey
+            );
+            if (!report) return;
+            const teacherProfileId = removeFormTeacher.dataset.removeFormTeacher;
+            if (!window.confirm(
+                "Remove this teacher as a form teacher for this class? Other form teachers are not affected."
+            )) return;
+            classTeacherAssignmentSaving = true;
+            renderCompletion();
+            try {
+                await window.EaglesAuth.removeClassTeacher({
+                    classId: report.classId,
+                    termId: report.termId,
+                    teacherProfileId
+                });
+                classTeacherAssignmentSaving = false;
+                await loadAdminReports();
+                showToast("Form teacher removed from the class.");
+            } catch (error) {
+                classTeacherAssignmentSaving = false;
+                renderCompletion();
+                showToast(error.message || "Form teacher could not be removed.");
             }
             return;
         }
@@ -2411,6 +2554,39 @@
             loadTeacherRecords();
             return;
         }
+        const retryAdmins = event.target.closest("[data-admin-retry]");
+        if (retryAdmins) {
+            adminRecordsError = null;
+            adminRecordsLoaded = false;
+            loadAdminRecords();
+            return;
+        }
+        const deactivateAdmin = event.target.closest("[data-admin-deactivate]");
+        if (deactivateAdmin) {
+            deactivateAdmin.disabled = true;
+            window.EaglesAuth.setAdminActive(deactivateAdmin.dataset.adminDeactivate, false)
+                .then(async () => {
+                    adminRecordsLoaded = false;
+                    await loadAdminRecords();
+                    showToast("Administrator deactivated.");
+                })
+                .catch(error => showToast(error.message || "Administrator could not be deactivated."))
+                .finally(() => { deactivateAdmin.disabled = false; });
+            return;
+        }
+        const activateAdmin = event.target.closest("[data-admin-activate]");
+        if (activateAdmin) {
+            activateAdmin.disabled = true;
+            window.EaglesAuth.setAdminActive(activateAdmin.dataset.adminActivate, true)
+                .then(async () => {
+                    adminRecordsLoaded = false;
+                    await loadAdminRecords();
+                    showToast("Administrator activated.");
+                })
+                .catch(error => showToast(error.message || "Administrator could not be activated."))
+                .finally(() => { activateAdmin.disabled = false; });
+            return;
+        }
         const resendInvite = event.target.closest("[data-resend-teacher-invite]");
         if (resendInvite) {
             resendInvite.disabled = true;
@@ -2445,6 +2621,7 @@
 
     content.addEventListener("submit", event => {
         if (event.target.id === "teacherCreateForm") createTeacherFromForm(event);
+        if (event.target.id === "adminCreateForm") createAdminFromForm(event);
     });
 
     form.addEventListener("submit", handleFormSubmit);

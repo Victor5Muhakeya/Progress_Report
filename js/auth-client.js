@@ -154,6 +154,16 @@
             }
             return body.assignment;
         },
+        async removeClassTeacher(assignment) {
+            const { response, body } = await request("/admin/class-teacher-assignments", {
+                method: "DELETE",
+                body: JSON.stringify(assignment)
+            });
+            if (!response.ok) {
+                throw new Error(body?.error || "Form teacher could not be removed.");
+            }
+            return body.removal;
+        },
         async savePrincipalRemark(remark) {
             const { response, body } = await request(
                 `/admin/reports/${encodeURIComponent(remark.studentId)}/${encodeURIComponent(remark.classId)}/principal-remarks`,
@@ -191,6 +201,27 @@
             const { response, body } = await request("/admin/teachers");
             if (!response.ok) throw new Error(body?.error || "Teachers could not be loaded.");
             return body.teachers;
+        },
+        async admins() {
+            const { response, body } = await request("/admin/admins");
+            if (!response.ok) throw new Error(body?.error || "Administrators could not be loaded.");
+            return body.admins;
+        },
+        async createAdmin(admin) {
+            const { response, body } = await request("/admin/admins", {
+                method: "POST",
+                body: JSON.stringify(admin)
+            });
+            if (!response.ok) throw new Error(body?.error || "Administrator could not be created.");
+            return body;
+        },
+        async setAdminActive(id, isActive) {
+            const { response, body } = await request(`/admin/admins/${encodeURIComponent(id)}/active`, {
+                method: "PATCH",
+                body: JSON.stringify({ isActive })
+            });
+            if (!response.ok) throw new Error(body?.error || "Administrator status could not be updated.");
+            return body.admin;
         },
         async deleteTeacher(id) {
             const { response, body } = await request(`/admin/teachers/${encodeURIComponent(id)}`, {

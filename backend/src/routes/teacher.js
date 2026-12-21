@@ -367,21 +367,30 @@ export function createTeacherRouter({
                                     : remarkForMark(Number(student.mark))
                             }));
                         }
+                        // Any assigned form teacher of the class may edit the
+                        // class-teacher remarks.
                         const { rows: classTeacherRows } = await client.query(`
-                            SELECT teacher_profile_id AS "teacherProfileId"
+                            SELECT 1
                             FROM class_teacher_assignments
                             WHERE class_id = $1
                               AND academic_year_id = $2
                               AND term_id = $3
-                            ORDER BY revision DESC
+                              AND teacher_profile_id = $4
+                              AND revision = (
+                                  SELECT max(latest.revision)
+                                  FROM class_teacher_assignments AS latest
+                                  WHERE latest.class_id = class_teacher_assignments.class_id
+                                    AND latest.academic_year_id = class_teacher_assignments.academic_year_id
+                                    AND latest.term_id = class_teacher_assignments.term_id
+                              )
                             LIMIT 1
                         `, [
                             filters.classId,
                             selectedPeriod.academicYearId,
-                            selectedPeriod.termId
+                            selectedPeriod.termId,
+                            request.teacherAuth.teacherProfileId
                         ]);
-                        if (classTeacherRows[0]?.teacherProfileId ===
-                            request.teacherAuth.teacherProfileId) {
+                        if (classTeacherRows[0]) {
                             const { rows: remarkStudents } = await client.query(`
                                 SELECT students.id, students.full_name AS "fullName",
                                        students.admission_number AS "admissionNumber",
@@ -507,6 +516,8 @@ export function createTeacherRouter({
                 role: "teacher",
                 teacherProfileId: request.teacherAuth.teacherProfileId
             }, async client => {
+                // Any currently assigned form teacher for the class may view
+                // its reports, not only the single newest row.
                 const { rows: assignmentRows } = await client.query(`
                     SELECT classes.id AS "classId",
                            classes.name AS "className",
@@ -515,27 +526,43 @@ export function createTeacherRouter({
                            terms.name AS "termName",
                            terms.academic_year_id AS "academicYearId",
                            years.label AS "academicYear",
-                           profiles.full_name AS "classTeacherName"
+                           (
+                               SELECT string_agg(profiles.full_name, ', ')
+                               FROM class_teacher_assignments AS teachers
+                               LEFT JOIN teacher_profiles AS profiles
+                                 ON profiles.id = teachers.teacher_profile_id
+                               WHERE teachers.class_id = classes.id
+                                 AND teachers.academic_year_id = terms.academic_year_id
+                                 AND teachers.term_id = terms.id
+                                 AND teachers.teacher_profile_id IS NOT NULL
+                                 AND teachers.revision = (
+                                     SELECT max(latest.revision)
+                                     FROM class_teacher_assignments AS latest
+                                     WHERE latest.class_id = classes.id
+                                       AND latest.academic_year_id = terms.academic_year_id
+                                       AND latest.term_id = terms.id
+                                 )
+                           ) AS "classTeacherName"
                     FROM classes
                     JOIN terms ON terms.id = $2
                     JOIN academic_years AS years
                       ON years.id = terms.academic_year_id
-                    JOIN class_teacher_assignments AS assignments
-                      ON assignments.class_id = classes.id
-                     AND assignments.academic_year_id = terms.academic_year_id
-                     AND assignments.term_id = terms.id
-                     AND assignments.revision = (
-                         SELECT max(latest.revision)
-                         FROM class_teacher_assignments AS latest
-                         WHERE latest.class_id = assignments.class_id
-                           AND latest.academic_year_id = assignments.academic_year_id
-                           AND latest.term_id = assignments.term_id
-                     )
-                    JOIN teacher_profiles AS profiles
-                      ON profiles.id = assignments.teacher_profile_id
                     WHERE classes.id = $1
-                      AND assignments.teacher_profile_id = $3
-                      AND profiles.status = 'active'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM class_teacher_assignments AS assignments
+                          WHERE assignments.class_id = classes.id
+                            AND assignments.academic_year_id = terms.academic_year_id
+                            AND assignments.term_id = terms.id
+                            AND assignments.teacher_profile_id = $3
+                            AND assignments.revision = (
+                                SELECT max(latest.revision)
+                                FROM class_teacher_assignments AS latest
+                                WHERE latest.class_id = classes.id
+                                  AND latest.academic_year_id = terms.academic_year_id
+                                  AND latest.term_id = terms.id
+                            )
+                      )
                 `, [classId, termId, request.teacherAuth.teacherProfileId]);
                 const assignment = assignmentRows[0];
                 if (!assignment) {
@@ -713,17 +740,25 @@ export function createTeacherRouter({
                         academicYearId: enrollment.academicYearId,
                         termId
                     });
+                    // Any of the class's form teachers may save remarks.
                     const { rows: assignmentRows } = await client.query(`
-                        SELECT teacher_profile_id AS "teacherProfileId"
+                        SELECT 1
                         FROM class_teacher_assignments
                         WHERE class_id = $1
                           AND academic_year_id = $2
                           AND term_id = $3
-                        ORDER BY revision DESC
+                          AND teacher_profile_id = $4
+                          AND revision = (
+                              SELECT max(latest.revision)
+                              FROM class_teacher_assignments AS latest
+                              WHERE latest.class_id = class_teacher_assignments.class_id
+                                AND latest.academic_year_id = class_teacher_assignments.academic_year_id
+                                AND latest.term_id = class_teacher_assignments.term_id
+                          )
                         LIMIT 1
-                    `, [classId, enrollment.academicYearId, termId]);
-                    if (assignmentRows[0]?.teacherProfileId !==
-                        request.teacherAuth.teacherProfileId) {
+                    `, [classId, enrollment.academicYearId, termId,
+                        request.teacherAuth.teacherProfileId]);
+                    if (!assignmentRows[0]) {
                         const error = new Error(
                             "Only the assigned class teacher may update these remarks."
                         );

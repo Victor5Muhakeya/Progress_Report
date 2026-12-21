@@ -12,7 +12,8 @@ import { buildAdminReports } from "../reporting/reports.js";
 import { gradingCriteria } from "../reporting/grading-criteria.js";
 import {
     appendClassTeacherAssignment,
-    appendStudentReportRemark
+    appendStudentReportRemark,
+    removeClassTeacherAssignment
 } from "../reporting/report-remarks.js";
 import { selectReportsForDownload } from "../reporting/downloads.js";
 import {
@@ -130,6 +131,13 @@ const teacherSubjectsSchema = z.object({
         z.uuid().nullable().optional()
     )
 }).strict();
+const createAdminSchema = z.object({
+    firstName: z.string().trim().min(1).max(100),
+    lastName: z.string().trim().min(1).max(100),
+    email: z.string().trim().email().max(320),
+    phone: z.string().trim().max(64).optional().default("")
+}).strict();
+const adminIdParamsSchema = z.object({ id: z.uuid() }).strict();
 const createTeacherSchema = z.object({
     firstName: z.string().trim().min(1).max(100),
     lastName: z.string().trim().min(1).max(100),
@@ -575,8 +583,7 @@ async function fetchAdminReportData(client, filters) {
     const remarkStudents = enrolledResult.rows;
     const [classTeacherRows, classTeacherCandidates, remarkRows] = await Promise.all([
         client.query(`
-            SELECT DISTINCT ON (assignments.class_id)
-                   assignments.class_id AS "classId",
+            SELECT assignments.class_id AS "classId",
                    assignments.teacher_profile_id AS "teacherProfileId",
                    profiles.full_name AS "teacherName"
             FROM class_teacher_assignments AS assignments
@@ -584,7 +591,15 @@ async function fetchAdminReportData(client, filters) {
               ON profiles.id = assignments.teacher_profile_id
             WHERE assignments.academic_year_id = $1
               AND assignments.term_id = $2
-            ORDER BY assignments.class_id, assignments.revision DESC
+              AND assignments.teacher_profile_id IS NOT NULL
+              AND assignments.revision = (
+                  SELECT max(latest.revision)
+                  FROM class_teacher_assignments AS latest
+                  WHERE latest.class_id = assignments.class_id
+                    AND latest.academic_year_id = assignments.academic_year_id
+                    AND latest.term_id = assignments.term_id
+              )
+            ORDER BY profiles.full_name, assignments.teacher_profile_id
         `, [period.academicYearId, period.termId]),
         client.query(`
             SELECT id AS "teacherProfileId", full_name AS "teacherName"
@@ -621,9 +636,13 @@ async function fetchAdminReportData(client, filters) {
             ])
             : Promise.resolve({ rows: [] })
     ]);
-    const classTeacherByClass = new Map(
-        classTeacherRows.rows.map(row => [row.classId, row])
-    );
+    // A class can have several form teachers: group every current assignment.
+    const classTeacherByClass = new Map();
+    classTeacherRows.rows.forEach(row => {
+        const list = classTeacherByClass.get(row.classId) || [];
+        list.push(row);
+        classTeacherByClass.set(row.classId, list);
+    });
     const reportRemarkByKey = new Map(
         remarkRows.rows.map(row => [
             `${row.studentId}:${row.classId}:${row.remarkType}`,
@@ -631,10 +650,13 @@ async function fetchAdminReportData(client, filters) {
         ])
     );
     reports.forEach(report => {
-        const classTeacher = classTeacherByClass.get(report.classId);
+        const classTeachers = classTeacherByClass.get(report.classId) || [];
         report.gradingCriteria = gradingCriteria;
-        report.classTeacherId = classTeacher?.teacherProfileId || null;
-        report.classTeacherName = classTeacher?.teacherName || "";
+        report.classTeacherId = classTeachers[0]?.teacherProfileId || null;
+        report.classTeacherName = classTeachers
+            .map(teacher => teacher.teacherName)
+            .filter(Boolean)
+            .join(", ");
         report.classTeacherRemark = reportRemarkByKey.get(
             `${report.studentId}:${report.classId}:class_teacher`
         ) || "";
@@ -668,8 +690,10 @@ async function fetchAdminReportData(client, filters) {
                 isComplete: report.isComplete,
                 markedSubjectCount: report.markedSubjectCount,
                 expectedSubjectCount: report.expectedSubjectCount,
-                classTeacherName: classTeacherByClass.get(report.classId)
-                    ?.teacherName || "",
+                classTeacherName: (classTeacherByClass.get(report.classId) || [])
+                    .map(teacher => teacher.teacherName)
+                    .filter(Boolean)
+                    .join(", "),
                 gradingCriteria
             };
         }
@@ -706,14 +730,15 @@ async function saveTeacherClassAssignment(client, {
         }
     }
 
+    // Multiple teachers may hold the same class, and one teacher may hold
+    // several classes: only move this teacher when the class actually changes.
     const { rows: currentAssignments } = await client.query(`
-        SELECT DISTINCT ON (assignments.class_id)
-               assignments.class_id AS "classId",
-               assignments.teacher_profile_id AS "teacherProfileId"
+        SELECT DISTINCT assignments.class_id AS "classId"
         FROM class_teacher_assignments AS assignments
         WHERE assignments.academic_year_id = $1
           AND assignments.term_id = $2
           AND assignments.teacher_profile_id = $3
+          AND assignments.teacher_profile_id IS NOT NULL
           AND assignments.revision = (
               SELECT max(latest.revision)
               FROM class_teacher_assignments AS latest
@@ -721,20 +746,7 @@ async function saveTeacherClassAssignment(client, {
                 AND latest.academic_year_id = assignments.academic_year_id
                 AND latest.term_id = assignments.term_id
           )
-        ORDER BY assignments.class_id, assignments.revision DESC
     `, [period.academicYearId, period.termId, teacherProfileId]);
-
-    for (const assignment of currentAssignments) {
-        if (assignment.classId !== classId) {
-            await appendClassTeacherAssignment(client, {
-                classId: assignment.classId,
-                academicYearId: period.academicYearId,
-                termId: period.termId,
-                teacherProfileId: null,
-                assignedByUserId
-            });
-        }
-    }
 
     if (classId && !currentAssignments.some(item => item.classId === classId)) {
         await appendClassTeacherAssignment(client, {
@@ -1422,6 +1434,91 @@ export function createAdminRouter({
         }
     );
 
+    // ---- Administrator management (multiple admins) ----
+
+    router.get("/admins", authenticate, async (request, response) => {
+        const { rows } = await poolProvider().query(`
+            SELECT users.id, users.email, users.display_name AS "displayName",
+                   users.is_active AS "isActive", users.created_at AS "createdAt"
+            FROM users
+            WHERE users.role = 'admin'
+            ORDER BY users.created_at, users.email
+        `);
+        return response.json({ admins: rows });
+    });
+
+    router.post("/admins", authenticate, requireCsrf,
+        validateRequest({ body: createAdminSchema }),
+        async (request, response) => {
+            const input = request.validated.body;
+            const email = input.email.toLowerCase();
+            const fullName = `${input.firstName} ${input.lastName}`;
+            let admin;
+            try {
+                const { rows } = await poolProvider().query(`
+                    INSERT INTO users (email, role, is_active, display_name)
+                    VALUES ($1, 'admin', true, $2)
+                    RETURNING id, email, display_name AS "displayName",
+                              is_active AS "isActive", created_at AS "createdAt"
+                `, [email, fullName]);
+                admin = rows[0];
+            } catch (error) {
+                if (error?.code === "23505" &&
+                    ["users_email_lower_uq", "users_email_key"].includes(error.constraint)) {
+                    return response.status(409).json({ error: "A user already uses this email address." });
+                }
+                throw error;
+            }
+            const emailDelivery = await sendTeacherEmail(email, "invite");
+            return response.status(201).json({
+                message: emailDelivery.emailSent
+                    ? "Administrator created and invite email sent."
+                    : "Administrator created. Share the sign-in link manually.",
+                admin,
+                ...emailDelivery
+            });
+        }
+    );
+
+    router.patch("/admins/:id/active", authenticate, requireCsrf,
+        validateRequest({ params: adminIdParamsSchema, body: activeSchema }),
+        async (request, response) => {
+            const { id } = request.validated.params;
+            const { isActive } = request.validated.body;
+            if (id === request.auth.userId) {
+                return response.status(409).json({ error: "You cannot deactivate your own account." });
+            }
+            if (!isActive) {
+                const { rows: activeRows } = await poolProvider().query(`
+                    SELECT count(*)::integer AS "activeCount"
+                    FROM users
+                    WHERE role = 'admin' AND is_active
+                `);
+                if (Number(activeRows[0]?.activeCount || 0) <= 1) {
+                    return response.status(409).json({
+                        error: "At least one active administrator must remain."
+                    });
+                }
+            }
+            const { rows } = await poolProvider().query(`
+                UPDATE users
+                SET is_active = $2
+                WHERE id = $1 AND role = 'admin'
+                RETURNING id, email, display_name AS "displayName",
+                          is_active AS "isActive"
+            `, [id, isActive]);
+            if (!rows[0]) return response.status(404).json({ error: "Administrator not found." });
+            if (!isActive) {
+                await poolProvider().query(`
+                    UPDATE auth_sessions
+                    SET revoked_at = $2
+                    WHERE user_id = $1 AND revoked_at IS NULL
+                `, [id, new Date()]);
+            }
+            return response.json({ admin: rows[0] });
+        }
+    );
+
     router.get("/students", authenticate, async (request, response) => {
         const { rows } = await withRequestContext(poolProvider(), {
             role: "admin"
@@ -1587,12 +1684,16 @@ export function createAdminRouter({
                                 throw error;
                             }
                         }
+                        // Adding a form teacher must never remove existing
+                        // ones: copy-forward keeps all current teachers in the
+                        // new snapshot revision.
                         const revision = await appendClassTeacherAssignment(client, {
                             classId,
                             academicYearId: period.academicYearId,
                             termId,
                             teacherProfileId,
-                            assignedByUserId: request.auth.userId
+                            assignedByUserId: request.auth.userId,
+                            copyCurrent: true
                         });
                         return {
                             classId,
@@ -1606,6 +1707,74 @@ export function createAdminRouter({
                 return response.json({ assignment });
             } catch (error) {
                 if (error.status === 404) {
+                    return response.status(error.status).json({ error: error.message });
+                }
+                throw error;
+            }
+        }
+    );
+
+    router.delete("/class-teacher-assignments", authenticate, requireCsrf,
+        validateRequest({ body: classTeacherAssignmentSchema }),
+        async (request, response) => {
+            const { classId, termId, teacherProfileId } = request.validated.body;
+            if (!teacherProfileId) {
+                return response.status(422).json({
+                    error: "Choose the form teacher to remove."
+                });
+            }
+            try {
+                const removal = await withRequestContext(
+                    poolProvider(),
+                    { role: "admin" },
+                    async client => {
+                        const { rows: periodRows } = await client.query(`
+                            SELECT classes.id AS "classId",
+                                   terms.academic_year_id AS "academicYearId"
+                            FROM classes
+                            JOIN terms ON terms.id = $2
+                            WHERE classes.id = $1
+                        `, [classId, termId]);
+                        const period = periodRows[0];
+                        if (!period) {
+                            const error = new Error("Class or reporting term not found.");
+                            error.status = 404;
+                            throw error;
+                        }
+                        const { rows: assignmentRows } = await client.query(`
+                            SELECT 1
+                            FROM class_teacher_assignments
+                            WHERE class_id = $1
+                              AND academic_year_id = $2
+                              AND term_id = $3
+                              AND teacher_profile_id = $4
+                              AND revision = (
+                                  SELECT max(latest.revision)
+                                  FROM class_teacher_assignments AS latest
+                                  WHERE latest.class_id = class_teacher_assignments.class_id
+                                    AND latest.academic_year_id = class_teacher_assignments.academic_year_id
+                                    AND latest.term_id = class_teacher_assignments.term_id
+                              )
+                            LIMIT 1
+                        `, [classId, period.academicYearId, termId, teacherProfileId]);
+                        if (!assignmentRows[0]) {
+                            const error = new Error("That teacher is not a form teacher for this class in the selected term.");
+                            error.status = 404;
+                            throw error;
+                        }
+                        const revision = await removeClassTeacherAssignment(client, {
+                            classId,
+                            academicYearId: period.academicYearId,
+                            termId,
+                            teacherProfileId,
+                            assignedByUserId: request.auth.userId
+                        });
+                        return { classId, termId, teacherProfileId, revision };
+                    }
+                );
+                return response.json({ removal });
+            } catch (error) {
+                if ([404, 422].includes(error.status)) {
                     return response.status(error.status).json({ error: error.message });
                 }
                 throw error;
