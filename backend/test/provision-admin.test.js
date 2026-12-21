@@ -53,10 +53,6 @@ function createClient({ actualDatabase = "reports", actualSchema = "eagles_stage
                         {
                             indexname: "users_email_lower_uq",
                             indexdef: "CREATE UNIQUE INDEX users_email_lower_uq ON eagles_stage2.users USING btree (lower(email))"
-                        },
-                        {
-                            indexname: "users_at_most_one_admin_uq",
-                            indexdef: "CREATE UNIQUE INDEX users_at_most_one_admin_uq ON eagles_stage2.users USING btree (role) WHERE (role = 'admin'::text)"
                         }
                     ]
                 };

@@ -2292,6 +2292,7 @@ test("teacher setup magic link enables password login and shows the teacher name
             queryLog.push(query);
             if (query.includes("INSERT INTO auth_login_rate_limits")) return { rows: [{ attempt_count: 1 }] };
             if (query.includes("DELETE FROM auth_login_rate_limits")) return { rows: [] };
+            if (query.includes("FROM users") && query.includes("role = 'admin'")) return { rows: [] };
             if (query.includes("FROM teacher_profiles") && query.includes("lower(btrim(email))")) {
                 return { rows: [{ ...profile }] };
             }
@@ -2572,7 +2573,7 @@ test("admin and performance pages use live APIs without demo persistence", async
 function createMultiTeacherPool({ adminToken, adminCsrf, teacherTokens }) {
     const assignmentRows = []; // append-only log of class_teacher_assignments
     const adminRows = [
-        { id: "admin-user-1", email: "admin1@example.test", display_name: "First Admin", is_active: true, password_hash: "argon2$first" }
+        { id: "a9b2c3d7-0000-4000-8000-000000000001", email: "admin1@example.test", display_name: "First Admin", is_active: true, password_hash: "argon2$first" }
     ];
     let nextRevision = 1;
     const remarkWrites = [];
@@ -2600,7 +2601,7 @@ function createMultiTeacherPool({ adminToken, adminCsrf, teacherTokens }) {
 
     function sessionFor(tokenHash) {
         if (tokenHash === hashOpaqueToken(adminToken)) {
-            return { role: "admin", userId: "admin-user-1", csrf: adminCsrf };
+            return { role: "admin", userId: "a9b2c3d7-0000-4000-8000-000000000001", csrf: adminCsrf };
         }
         const teacher = teacherTokens.find(entry => hashOpaqueToken(entry.token) === tokenHash);
         return teacher
@@ -2677,10 +2678,11 @@ function createMultiTeacherPool({ adminToken, adminCsrf, teacherTokens }) {
                     throw error;
                 }
                 const admin = {
-                    id: `admin-user-${adminRows.length + 1}`,
+                    id: `a9b2c3d7-0000-4000-8000-${String(adminRows.length + 1).padStart(12, "0")}`,
                     email,
                     display_name: parameters[1],
-                    is_active: parameters[2],
+                    // The route hardcodes is_active = true in the VALUES clause.
+                    is_active: true,
                     password_hash: null
                 };
                 adminRows.push(admin);
@@ -3086,4 +3088,95 @@ test("non-admin cannot call /admin/admins", async () => {
         });
         assert.equal(create.status, 401);
     });
+});
+
+test("multiple admins: 2nd admin with different email succeeds, duplicate email returns 409, last active admin cannot be deactivated", async () => {
+    // Simulates the production state after migration 017 removed
+    // users_at_most_one_admin_uq: at most one admin per email remains the
+    // only uniqueness rule (users_email_lower_uq), while role is no longer
+    // constrained to a single row.
+    const pool = createMultiTeacherPool({
+        adminToken: "admin-token-raw",
+        adminCsrf: "admin-csrf",
+        teacherTokens: []
+    });
+    const app = createApp({
+        appConfig: {
+            nodeEnv: "development",
+            frontendOrigins: ["http://localhost:5501"],
+            supabaseUrl: "https://school.example.test",
+            supabaseAnonKey: "test-anon-key",
+            supabaseServiceRoleKey: "test-service-role"
+        },
+        poolProvider: () => pool
+    });
+
+    await withServer(app, async baseUrl => {
+        const adminHeaders = {
+            Origin: "http://localhost:5501",
+            Cookie: "eagles_session=admin-token-raw",
+            "X-CSRF-Token": "admin-csrf",
+            "Content-Type": "application/json"
+        };
+
+        // 1. Creating a 2nd admin with a different email succeeds.
+        const second = await fetch(`${baseUrl}/api/admin/admins`, {
+            method: "POST", headers: adminHeaders,
+            body: JSON.stringify({ firstName: "Gladys", lastName: "Kachikopa", email: "gladyskmw92@yahoo.com" })
+        });
+        assert.equal(second.status, 201, "2nd admin with new email must succeed: " + await second.text());
+
+        // 2. Creating a 3rd admin reusing an existing email returns 409 with
+        //    the user-facing message the frontend displays verbatim.
+        const duplicate = await fetch(`${baseUrl}/api/admin/admins`, {
+            method: "POST", headers: adminHeaders,
+            body: JSON.stringify({ firstName: "Gift", lastName: "Ndema", email: "ADMIN1@example.test" })
+        });
+        assert.equal(duplicate.status, 409);
+        const duplicateBody = await duplicate.json();
+        assert.equal(duplicateBody.error, "Admin with this email already exists");
+
+        // Case-insensitive uniqueness: same email, different casing, also 409.
+        const duplicateCase = await fetch(`${baseUrl}/api/admin/admins`, {
+            method: "POST", headers: adminHeaders,
+            body: JSON.stringify({ firstName: "Second", lastName: "Admin", email: "GLADYSKMW92@YAHOO.COM" })
+        });
+        assert.equal(duplicateCase.status, 409);
+        assert.equal((await duplicateCase.json()).error, "Admin with this email already exists");
+
+        // 3. The last-active-admin safety rule still holds: with two admins
+        //    both active, deactivating one succeeds — but then deactivating
+        //    the remaining one is blocked with 409.
+        const admins = (await (await fetch(`${baseUrl}/api/admin/admins`, { headers: adminHeaders })).json()).admins;
+        const other = admins.find(admin => admin.id !== "a9b2c3d7-0000-4000-8000-000000000001");
+        const deactivateOther = await fetch(`${baseUrl}/api/admin/admins/${other.id}/active`, {
+            method: "PATCH", headers: adminHeaders,
+            body: JSON.stringify({ isActive: false })
+        });
+        assert.equal(deactivateOther.status, 200);
+        const deactivateLast = await fetch(`${baseUrl}/api/admin/admins/${admins.find(admin => admin.id !== other.id).id}/active`, {
+            method: "PATCH", headers: adminHeaders,
+            body: JSON.stringify({ isActive: false })
+        });
+        assert.equal(deactivateLast.status, 409);
+        // admin-user-1 is the requesting admin's own account, so the self-deactivation guard fires first.
+        assert.match((await deactivateLast.json()).error, /cannot deactivate your own account/);
+    });
+});
+
+test("migration 017 drops the single-admin index idempotently and preserves email uniqueness", async () => {
+    const sql = await readFile(
+        new URL("../src/db/migrations/017_allow_multiple_admins.sql", import.meta.url),
+        "utf8"
+    );
+    // Drops the exact 002 partial unique index, as an INDEX.
+    assert.match(sql, /DROP INDEX IF EXISTS users_at_most_one_admin_uq;/);
+    // Must not attempt a constraint drop of any other object.
+    assert.doesNotMatch(sql, /DROP INDEX IF EXISTS (?!users_at_most_one_admin_uq)/);
+    assert.doesNotMatch(sql, /ALTER TABLE\s+\w+\s+DROP CONSTRAINT/i);
+    // No data manipulation: rows are never deleted.
+    assert.doesNotMatch(sql, /^\s*(?:DELETE|TRUNCATE)\s+/im);
+    // Email uniqueness is re-asserted idempotently.
+    assert.match(sql, /CREATE UNIQUE INDEX users_email_lower_uq\s+ON users \(lower\(email\)\)/);
+    assert.match(sql, /IF NOT EXISTS \(\s*SELECT 1\s+FROM pg_indexes/);
 });

@@ -173,20 +173,16 @@ async function verifyUsersSchema(client, target) {
          FROM pg_indexes
          WHERE schemaname = $1
            AND tablename = 'users'
-           AND indexname IN ('users_email_lower_uq', 'users_at_most_one_admin_uq')`,
+           AND indexname = 'users_email_lower_uq'`,
         [target.schema]
     );
     const definitions = new Map(indexes.rows.map(row => [row.indexname, row.indexdef]));
     const emailIndex = definitions.get("users_email_lower_uq") ?? "";
-    const adminIndex = definitions.get("users_at_most_one_admin_uq") ?? "";
     if (
         !/UNIQUE INDEX/i.test(emailIndex) ||
-        !/lower\(email\)/i.test(emailIndex) ||
-        !/UNIQUE INDEX/i.test(adminIndex) ||
-        !/\(role\)/i.test(adminIndex) ||
-        !/admin/i.test(adminIndex)
+        !/lower\(email\)/i.test(emailIndex)
     ) {
-        throw new Error("The users uniqueness indexes could not be verified.");
+        throw new Error("The users email uniqueness index could not be verified.");
     }
 }
 

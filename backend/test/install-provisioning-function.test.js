@@ -337,8 +337,7 @@ function productionPoolHarness({
             }
             if (normalized.startsWith("SELECT indexname, indexdef")) {
                 return { rows: [
-                    { indexname: "users_email_lower_uq", indexdef: "CREATE UNIQUE INDEX users_email_lower_uq ON public.users USING btree (lower(email))" },
-                    { indexname: "users_at_most_one_admin_uq", indexdef: "CREATE UNIQUE INDEX users_at_most_one_admin_uq ON public.users USING btree (role) WHERE (role = 'admin'::text)" }
+                    { indexname: "users_email_lower_uq", indexdef: "CREATE UNIQUE INDEX users_email_lower_uq ON public.users USING btree (lower(email))" }
                 ] };
             }
             if (normalized.startsWith("SELECT count(*)::integer AS count FROM users")) {

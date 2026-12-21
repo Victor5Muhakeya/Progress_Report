@@ -1467,7 +1467,7 @@ export function createAdminRouter({
             } catch (error) {
                 if (error?.code === "23505" &&
                     ["users_email_lower_uq", "users_email_key"].includes(error.constraint)) {
-                    return response.status(409).json({ error: "A user already uses this email address." });
+                    return response.status(409).json({ error: "Admin with this email already exists" });
                 }
                 throw error;
             }

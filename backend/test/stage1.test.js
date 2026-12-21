@@ -289,6 +289,7 @@ test("migration 001 is unchanged and migration 002 is additive with approved int
         "WHERE u.role <> 'teacher'",
         "ADD CONSTRAINT users_id_role_uq UNIQUE (id, role)",
         "ADD COLUMN password_hash text",
+        // Note: 002 did contain the single-admin index; 017_allow_multiple_admins.sql later drops it.
         "CREATE UNIQUE INDEX users_at_most_one_admin_uq",
         "ADD COLUMN is_open boolean NOT NULL DEFAULT false",
         "teacher_profiles_user_role_fk",
