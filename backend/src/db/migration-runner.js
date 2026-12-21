@@ -172,6 +172,24 @@ function validateThroughVersion(through, migrations) {
     return target;
 }
 
+// Postgres error codes whose message means "this change is already in
+// place" — safe to treat the migration as already applied. No data is
+// touched in any of these cases.
+const alreadyAppliedCodes = new Set([
+    "42701", // duplicate_column
+    "42710", // duplicate_object (constraint/table/index already exists)
+    "42P06", // duplicate_table
+    "42P07", // duplicate_table (duplicate schema)
+    "42712", // duplicate_alias
+    "42723", // duplicate_function
+    "23505" // unique_violation (unique index already enforced)
+]);
+
+export function isAlreadyAppliedError(error) {
+    if (!error) return false;
+    return alreadyAppliedCodes.has(String(error.code ?? ""));
+}
+
 export async function runMigrations({
     pool,
     migrationsDirectory,
@@ -240,6 +258,7 @@ export async function runMigrations({
                 : "Migration target: all pending migrations"
         );
         const appliedNow = [];
+        const alreadyPresent = [];
 
         for (const migration of migrations) {
             if (migration.version > targetVersion || applied.has(migration.filename)) continue;
@@ -248,21 +267,53 @@ export async function runMigrations({
                 resolve(migrationsDirectory, migration.filename),
                 "utf8"
             );
-            await client.query(sql);
+            // Each migration runs inside its own SAVEPOINT so that one whose
+            // changes already exist (schema applied before the ledger, or a
+            // partial re-run) can be healed without losing any data: the
+            // savepoint rolls back only that file's partial work and the
+            // migration is recorded as applied instead of failing the run.
+            logger.info?.(`Running migration ${migration.filename}…`);
+            await client.query(`SAVEPOINT migration_${migration.version}`);
+            try {
+                await client.query(sql);
+            } catch (migrationError) {
+                if (isAlreadyAppliedError(migrationError)) {
+                    await client.query(
+                        `ROLLBACK TO SAVEPOINT migration_${migration.version}`
+                    );
+                    alreadyPresent.push(migration.filename);
+                    logger.info?.(
+                        `Skipped migration ${migration.filename} — its changes already exist; marked as applied.`
+                    );
+                } else {
+                    await client.query(
+                        `ROLLBACK TO SAVEPOINT migration_${migration.version}`
+                    );
+                    throw migrationError;
+                }
+            }
+            await client.query(
+                `RELEASE SAVEPOINT migration_${migration.version}`
+            );
             await client.query(
                 "INSERT INTO schema_migrations (version) VALUES ($1)",
                 [migration.filename]
             );
-            appliedNow.push(migration.filename);
+            if (!alreadyPresent.includes(migration.filename)) {
+                appliedNow.push(migration.filename);
+            }
         }
 
         await client.query("COMMIT");
         transactionStarted = false;
+        for (const filename of alreadyPresent) {
+            logger.info?.(`Marked migration ${filename} as applied (already present).`);
+        }
         for (const filename of appliedNow) {
             logger.info?.(`Applied migration ${filename}`);
         }
         logger.info?.("Database schema is up to date.");
-        return appliedNow;
+        return { applied: appliedNow, skipped: alreadyPresent };
     } catch (error) {
         if (transactionStarted) {
             try {

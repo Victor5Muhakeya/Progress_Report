@@ -86,7 +86,7 @@ test("administrator display-name migration backfills only the requested admin ac
         new URL("../src/db/migrations/006_admin_display_name.sql", import.meta.url),
         "utf8"
     );
-    assert.match(sql, /ADD COLUMN display_name text/);
+    assert.match(sql, /ADD COLUMN IF NOT EXISTS display_name text/);
     assert.match(sql, /SET display_name = 'Gift Ndema'/);
     assert.match(sql, /lower\(email\) = 'gndema94@gmail\.com'/);
     assert.match(sql, /role = 'admin'/);

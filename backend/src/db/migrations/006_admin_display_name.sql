@@ -1,7 +1,17 @@
 ALTER TABLE users
-    ADD COLUMN display_name text,
-    ADD CONSTRAINT users_display_name_nonblank_ck
-        CHECK (display_name IS NULL OR btrim(display_name) <> '');
+    ADD COLUMN IF NOT EXISTS display_name text;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'users_display_name_nonblank_ck'
+    ) THEN
+        ALTER TABLE users
+            ADD CONSTRAINT users_display_name_nonblank_ck
+                CHECK (display_name IS NULL OR btrim(display_name) <> '');
+    END IF;
+END
+$$;
 
 DO $$
 DECLARE

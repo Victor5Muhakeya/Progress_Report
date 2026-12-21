@@ -95,14 +95,15 @@ test("migration runner validates schema and applies sorted unapplied files trans
     }, async migrationsDirectory => {
         const harness = createPool({ applied: ["001_first.sql"] });
         const log = [];
-        const applied = await runMigrations({
+        const result = await runMigrations({
             pool: harness.pool,
             migrationsDirectory,
             schema: "eagles_stage2",
             logger: { info: message => log.push(message) }
         });
 
-        assert.deepEqual(applied, ["002_second.sql", "010_tenth.sql"]);
+        assert.deepEqual(result.applied, ["002_second.sql", "010_tenth.sql"]);
+        assert.deepEqual(result.skipped, []);
         assert.deepEqual(
             harness.calls.map(call => call.sql),
             [
@@ -113,20 +114,26 @@ test("migration runner validates schema and applies sorted unapplied files trans
                 "CREATE TABLE IF NOT EXISTS schema_migrations ( version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now() )",
                 "SELECT c.relkind AS relation_kind, a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS data_type, a.attnotnull AS is_not_null, pg_get_expr(d.adbin, d.adrelid) AS default_expression, EXISTS ( SELECT 1 FROM pg_constraint AS con WHERE con.conrelid = c.oid AND con.contype = 'p' AND con.conkey = ARRAY[a.attnum]::smallint[] ) AS is_primary_key FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace LEFT JOIN pg_attribute AS a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped LEFT JOIN pg_attrdef AS d ON d.adrelid = c.oid AND d.adnum = a.attnum WHERE n.nspname = $1 AND c.relname = $2 ORDER BY a.attnum",
                 "SELECT version FROM schema_migrations",
+                "SAVEPOINT migration_2",
                 "SELECT 'second';",
+                "RELEASE SAVEPOINT migration_2",
                 "INSERT INTO schema_migrations (version) VALUES ($1)",
+                "SAVEPOINT migration_10",
                 "SELECT 'tenth';",
+                "RELEASE SAVEPOINT migration_10",
                 "INSERT INTO schema_migrations (version) VALUES ($1)",
                 "COMMIT"
             ]
         );
         assert.deepEqual(harness.calls[2].parameters, [74291863]);
         assert.deepEqual(harness.calls[3].parameters, ["eagles_stage2"]);
-        assert.deepEqual(harness.calls[8].parameters, ["002_second.sql"]);
-        assert.deepEqual(harness.calls[10].parameters, ["010_tenth.sql"]);
+        assert.deepEqual(harness.calls[10].parameters, ["002_second.sql"]);
+        assert.deepEqual(harness.calls[14].parameters, ["010_tenth.sql"]);
         assert.equal(harness.releases, 1);
         assert.deepEqual(log, [
             "Migration target: all pending migrations",
+            "Running migration 002_second.sql…",
+            "Running migration 010_tenth.sql…",
             "Applied migration 002_second.sql",
             "Applied migration 010_tenth.sql",
             "Database schema is up to date."
@@ -143,14 +150,15 @@ test("migration runner applies only through the requested existing version", asy
     }, async migrationsDirectory => {
         const harness = createPool();
         const log = [];
-        const applied = await runMigrations({
+        const result = await runMigrations({
             pool: harness.pool,
             migrationsDirectory,
             through: "002",
             logger: { info: message => log.push(message) }
         });
 
-        assert.deepEqual(applied, ["001_first.sql", "002_second.sql"]);
+        assert.deepEqual(result.applied, ["001_first.sql", "002_second.sql"]);
+        assert.deepEqual(result.skipped, []);
         assert.equal(
             harness.calls.some(call => call.sql === "SELECT 'third';"),
             false
@@ -161,6 +169,8 @@ test("migration runner applies only through the requested existing version", asy
         );
         assert.deepEqual(log, [
             "Migration target: 002",
+            "Running migration 001_first.sql…",
+            "Running migration 002_second.sql…",
             "Applied migration 001_first.sql",
             "Applied migration 002_second.sql",
             "Database schema is up to date."

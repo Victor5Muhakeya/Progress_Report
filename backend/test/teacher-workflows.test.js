@@ -2165,8 +2165,8 @@ test("student guardian migration is additive and supports live student forms", a
         "utf8"
     );
     assert.match(migration, /ALTER TABLE students/);
-    assert.match(migration, /ADD COLUMN guardian_name text/);
-    assert.match(migration, /ADD COLUMN guardian_phone text/);
+    assert.match(migration, /ADD COLUMN IF NOT EXISTS guardian_name text/);
+    assert.match(migration, /ADD COLUMN IF NOT EXISTS guardian_phone text/);
     assert.doesNotMatch(migration, /\b(?:DROP|TRUNCATE|DELETE)\s+(?:TABLE|FROM)\b/i);
 });
 
@@ -2177,7 +2177,8 @@ test("student archival migration preserves records and accepts archived status",
     );
     assert.match(migration, /ALTER TABLE students/);
     assert.match(migration, /CHECK \(status IN \('active', 'inactive', 'transferred', 'graduated', 'archived'\)\)/);
-    assert.doesNotMatch(migration, /\b(?:DROP|TRUNCATE|DELETE)\s+(?:TABLE|FROM)\b/i);
+    assert.match(migration, /DROP CONSTRAINT IF EXISTS students_status_check/);
+    assert.doesNotMatch(migration, /\b(?:TRUNCATE|DELETE)\s+(?:TABLE|FROM)\b|\bDROP\s+TABLE\b/i);
 });
 
 test("report remarks migration keeps assignment and remark history append-only", async () => {
@@ -2198,7 +2199,7 @@ test("teacher password migration adds a nullable Argon2id hash without destructi
         new URL("../src/db/migrations/010_teacher_password_auth.sql", import.meta.url),
         "utf8"
     );
-    assert.match(migration, /ALTER TABLE teacher_profiles[\s\S]*ADD COLUMN password_hash text/);
+    assert.match(migration, /ALTER TABLE teacher_profiles[\s\S]*ADD COLUMN IF NOT EXISTS password_hash text/);
     assert.match(migration, /password_hash IS NULL[\s\S]*argon2id/);
     assert.doesNotMatch(migration, /\b(?:DROP|TRUNCATE|DELETE)\s+(?:TABLE|FROM)\b/i);
 });

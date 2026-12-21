@@ -40,9 +40,19 @@ BEGIN
     END IF;
 END $$;
 
-ALTER TABLE class_teacher_assignments
-    ADD CONSTRAINT class_teacher_assignments_class_year_term_teacher_revision_uq
-    UNIQUE (class_id, academic_year_id, term_id, teacher_profile_id, revision);
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'class_teacher_assignments_class_year_term_teacher_revision_uq'
+    ) THEN
+        ALTER TABLE class_teacher_assignments
+            ADD CONSTRAINT class_teacher_assignments_class_year_term_teacher_revision_uq
+            UNIQUE (class_id, academic_year_id, term_id, teacher_profile_id, revision);
+    END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS class_teacher_assignments_membership_idx
     ON class_teacher_assignments
