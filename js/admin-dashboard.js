@@ -728,7 +728,11 @@
             <td><span class="primary-cell">${esc(admin.displayName || "Administrator")}</span></td>
             <td>${esc(admin.email)}</td>
             <td><span class="status-pill ${admin.isActive ? "active" : "inactive"}">${admin.isActive ? "active" : "inactive"}</span></td>
+            <td>${admin.passwordSet
+                ? `<span class="status-pill active">password set</span>`
+                : `<span class="status-pill inactive">invite pending</span>`}</td>
             <td>
+                ${admin.passwordSet ? "" : `<button class="text-action" type="button" data-admin-resend-invite="${esc(admin.id)}" data-admin-email="${esc(admin.email)}">Resend invite</button>`}
                 ${admin.isActive
                     ? `<button class="text-action" type="button" data-admin-deactivate="${esc(admin.id)}">Deactivate</button>`
                     : `<button class="text-action" type="button" data-admin-activate="${esc(admin.id)}">Activate</button>`}
@@ -750,8 +754,8 @@
             </section>
             <section class="section-heading"><h2>Administrators</h2><span class="section-note">${adminRecords.length} accounts</span></section>
             <div class="table-card"><div class="table-scroll"><table>
-                <thead><tr><th>Administrator</th><th>Email</th><th>Status</th><th></th></tr></thead>
-                <tbody>${rows || '<tr><td class="empty-state" colspan="4">No administrator accounts yet.</td></tr>'}</tbody>
+                <thead><tr><th>Administrator</th><th>Email</th><th>Status</th><th>Password</th><th></th></tr></thead>
+                <tbody>${rows || '<tr><td class="empty-state" colspan="5">No administrator accounts yet.</td></tr>'}</tbody>
             </table></div></div>`;
     }
 
@@ -793,7 +797,7 @@
             form.reset();
             await loadAdminRecords();
             if (result.emailSent === false) {
-                showToast(`Sign-in link could not be sent: ${result.emailError || "Unknown Supabase Auth error."}`);
+                showToast(`Admin created but invite email failed - Resend invite. ${result.emailError || ""}`);
             } else {
                 showToast(result.message || "Administrator created.");
             }
@@ -2559,6 +2563,15 @@
             adminRecordsError = null;
             adminRecordsLoaded = false;
             loadAdminRecords();
+            return;
+        }
+        const resendAdminInvite = event.target.closest("[data-admin-resend-invite]");
+        if (resendAdminInvite) {
+            resendAdminInvite.disabled = true;
+            window.EaglesAuth.resendAdminInvite(resendAdminInvite.dataset.adminResendInvite)
+                .then(result => showToast(result.message || "Invite email sent."))
+                .catch(error => showToast(error.message || "Invite email could not be sent."))
+                .finally(() => { resendAdminInvite.disabled = false; });
             return;
         }
         const deactivateAdmin = event.target.closest("[data-admin-deactivate]");

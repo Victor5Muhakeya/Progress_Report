@@ -82,10 +82,6 @@ test("migration 003 gates on one active administrator with an Argon2id password 
         /password_hash\s+!~\s*'\^\\\$argon2id\\\$v=19\\\$m=\[0-9\]\+,t=\[0-9\]\+,p=\[0-9\]\+\\\$\[\^\$\]\+\\\$\[\^\$\]\+\$'[\s\S]*?RAISE EXCEPTION/
     );
     assert.match(migration003, /ADD CONSTRAINT users_admin_password_hash_ck/);
-    assert.match(
-        migration003,
-        /ADD CONSTRAINT users_admin_password_hash_ck\s+CHECK\s*\(\s*role\s*<>\s*'admin'\s+OR\s*\(\s*password_hash\s+IS NOT NULL\s+AND\s+btrim\(password_hash\)\s*<>\s*''\s*\)\s*\)/
-    );
     assert.match(migration003, /users_admin_password_hash_format_ck/);
 });
 

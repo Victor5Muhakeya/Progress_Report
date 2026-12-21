@@ -1439,7 +1439,8 @@ export function createAdminRouter({
     router.get("/admins", authenticate, async (request, response) => {
         const { rows } = await poolProvider().query(`
             SELECT users.id, users.email, users.display_name AS "displayName",
-                   users.is_active AS "isActive", users.created_at AS "createdAt"
+                   users.is_active AS "isActive", users.password_set AS "passwordSet",
+                   users.created_at AS "createdAt"
             FROM users
             WHERE users.role = 'admin'
             ORDER BY users.created_at, users.email
@@ -1456,10 +1457,11 @@ export function createAdminRouter({
             let admin;
             try {
                 const { rows } = await poolProvider().query(`
-                    INSERT INTO users (email, role, is_active, display_name)
-                    VALUES ($1, 'admin', true, $2)
+                    INSERT INTO users (email, role, is_active, display_name, password_set)
+                    VALUES ($1, 'admin', true, $2, false)
                     RETURNING id, email, display_name AS "displayName",
-                              is_active AS "isActive", created_at AS "createdAt"
+                              is_active AS "isActive", password_set AS "passwordSet",
+                              created_at AS "createdAt"
                 `, [email, fullName]);
                 admin = rows[0];
             } catch (error) {
@@ -1472,9 +1474,30 @@ export function createAdminRouter({
             const emailDelivery = await sendTeacherEmail(email, "invite");
             return response.status(201).json({
                 message: emailDelivery.emailSent
-                    ? "Administrator created and invite email sent."
-                    : "Administrator created. Share the sign-in link manually.",
+                    ? `Invite sent to ${email} - they must click the link to create their password.`
+                    : "Admin created but invite email failed - Resend invite",
                 admin,
+                ...emailDelivery
+            });
+        }
+    );
+
+    router.post("/admins/:id/resend-invite", authenticate, requireCsrf,
+        validateRequest({ params: adminIdParamsSchema }),
+        async (request, response) => {
+            const { rows } = await poolProvider().query(`
+                SELECT id, email
+                FROM users
+                WHERE id = $1 AND role = 'admin'
+                LIMIT 1
+            `, [request.validated.params.id]);
+            const admin = rows[0];
+            if (!admin) return response.status(404).json({ error: "Administrator not found." });
+            const emailDelivery = await sendTeacherEmail(admin.email, "resend");
+            return response.json({
+                message: emailDelivery.emailSent
+                    ? `Invite sent to ${admin.email} - they must click the link to create their password.`
+                    : "Admin created but invite email failed - Resend invite",
                 ...emailDelivery
             });
         }

@@ -52,6 +52,8 @@
                 ? await window.EaglesAuth.teacherSetup(accessToken)
                 : await window.EaglesAuth.teacherVerifyInvite(tokenHash);
             if (!accessToken) accessToken = setup.accessToken;
+            const setupRole = setup.account?.role || "teacher";
+            window.sessionStorage.setItem("eagles_setup_role", setupRole);
             if (setup.hasPassword) {
                 window.location.replace("login.html?message=already-password");
                 return;
@@ -89,7 +91,9 @@
             await window.EaglesAuth.teacherSetPassword(accessToken, passwordInput.value);
             passwordInput.value = "";
             confirmInput.value = "";
-            window.location.replace("teacher-dashboard.html");
+            const setupRole = window.sessionStorage.getItem("eagles_setup_role") || "teacher";
+            window.sessionStorage.removeItem("eagles_setup_role");
+            window.location.replace(setupRole === "admin" ? "admin-dashboard.html" : "teacher-dashboard.html");
         } catch (error) {
             if (error.message === "Teacher already has a password. Sign in.") {
                 window.location.replace("login.html?message=already-password");

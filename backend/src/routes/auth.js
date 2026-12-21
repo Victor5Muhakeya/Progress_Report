@@ -175,6 +175,16 @@ export function createAuthRouter({ poolProvider, appConfig }) {
         return verifiedTeacherEmailFromAccessToken(match[1], response, "access-token");
     }
 
+    async function loadAdminForEmail(email) {
+        const { rows } = await poolProvider().query(`
+            SELECT id, email, display_name, password_hash, password_set
+            FROM users
+            WHERE lower(email) = $1 AND role = 'admin'
+            LIMIT 1
+        `, [email]);
+        return rows[0] || null;
+    }
+
     async function loadTeacherForEmail(email) {
         const { rows } = await poolProvider().query(`
             SELECT id, first_name, last_name, full_name, email, staff_id,
@@ -332,6 +342,21 @@ export function createAuthRouter({ poolProvider, appConfig }) {
     router.get("/teacher-setup", async (request, response) => {
         const email = await verifiedTeacherEmail(request, response);
         if (!email) return;
+        const admin = await loadAdminForEmail(email);
+        if (admin) {
+            return response.json({
+                account: {
+                    role: "admin",
+                    name: admin.display_name || admin.email,
+                    email: admin.email
+                },
+                teacher: {
+                    name: admin.display_name || admin.email,
+                    email: admin.email
+                },
+                hasPassword: admin.password_set === true
+            });
+        }
         const teacher = await loadTeacherForEmail(email);
         if (!teacher) {
             return response.status(401).json({ error: "Teacher account could not be verified." });
@@ -395,6 +420,22 @@ export function createAuthRouter({ poolProvider, appConfig }) {
                 "token-hash"
             );
             if (!email) return;
+            const admin = await loadAdminForEmail(email);
+            if (admin) {
+                return response.json({
+                    accessToken: verifiedInvite.access_token,
+                    account: {
+                        role: "admin",
+                        name: admin.display_name || admin.email,
+                        email: admin.email
+                    },
+                    teacher: {
+                        name: admin.display_name || admin.email,
+                        email: admin.email
+                    },
+                    hasPassword: admin.password_set === true
+                });
+            }
             const teacher = await loadTeacherForEmail(email);
             if (!teacher) {
                 return response.status(401).json({ error: "Teacher account could not be verified." });
@@ -418,6 +459,76 @@ export function createAuthRouter({ poolProvider, appConfig }) {
         async (request, response) => {
             const email = await verifiedTeacherEmail(request, response);
             if (!email) return;
+
+            const admin = await loadAdminForEmail(email);
+            if (admin) {
+                if (admin.password_set === true) {
+                    return response.status(409).json({ error: "Teacher already has a password. Sign in." });
+                }
+                const adminPasswordHash = await argon2.hash(request.validated.body.newPassword, {
+                    type: argon2.argon2id,
+                    memoryCost: 65536,
+                    timeCost: 3,
+                    parallelism: 1
+                });
+                const adminNow = new Date();
+                const adminRawToken = createOpaqueToken();
+                const adminCsrfToken = createOpaqueToken();
+                const adminExpiresAt = new Date(adminNow.getTime() + ABSOLUTE_TIMEOUT_MS);
+                const adminPool = poolProvider();
+                const adminClient = await adminPool.connect();
+                let adminTransactionStarted = false;
+                let adminReleaseError;
+                try {
+                    await adminClient.query("BEGIN");
+                    adminTransactionStarted = true;
+                    await adminClient.query(`
+                        UPDATE users
+                        SET password_hash = $2, password_set = true, is_active = true
+                        WHERE id = $1 AND role = 'admin'
+                    `, [admin.id, adminPasswordHash]);
+                    await adminClient.query(`
+                        INSERT INTO auth_sessions
+                            (user_id, token_hash, created_at, expires_at, last_used_at, csrf_token_hash)
+                        VALUES ($1, $2, $3, $4, $3, $5)
+                    `, [
+                        admin.id,
+                        hashOpaqueToken(adminRawToken),
+                        adminNow,
+                        adminExpiresAt,
+                        hashOpaqueToken(adminCsrfToken)
+                    ]);
+                    await adminClient.query("COMMIT");
+                    adminTransactionStarted = false;
+                    response.cookie(sessionCookieName(), adminRawToken, getCookieOptions({
+                        nodeEnv: appConfig.nodeEnv
+                    }));
+                } catch (error) {
+                    if (adminTransactionStarted) {
+                        try {
+                            await adminClient.query("ROLLBACK");
+                        } catch (rollbackError) {
+                            adminReleaseError = rollbackError;
+                            throw new AggregateError(
+                                [error, rollbackError],
+                                "Administrator password setup failed and could not be rolled back."
+                            );
+                        }
+                    }
+                    throw error;
+                } finally {
+                    adminClient.release(adminReleaseError);
+                }
+                return response.json({
+                    user: {
+                        id: admin.id,
+                        email: admin.email,
+                        name: admin.display_name || admin.email,
+                        role: "admin"
+                    },
+                    csrfToken: adminCsrfToken
+                });
+            }
 
             const now = new Date();
             const passwordHash = await argon2.hash(request.validated.body.newPassword, {

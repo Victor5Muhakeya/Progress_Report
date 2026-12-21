@@ -215,6 +215,13 @@
             if (!response.ok) throw new Error(body?.error || "Administrator could not be created.");
             return body;
         },
+        async resendAdminInvite(id) {
+            const { response, body } = await request(`/admin/admins/${encodeURIComponent(id)}/resend-invite`, {
+                method: "POST"
+            });
+            if (!response.ok) throw new Error(body?.error || "Invite email could not be sent.");
+            return body;
+        },
         async setAdminActive(id, isActive) {
             const { response, body } = await request(`/admin/admins/${encodeURIComponent(id)}/active`, {
                 method: "PATCH",
