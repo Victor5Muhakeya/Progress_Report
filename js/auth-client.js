@@ -119,7 +119,14 @@
                 body: JSON.stringify({ newPassword })
             });
             if (!response.ok) throw new Error(body?.error || "Teacher password could not be saved.");
-            if (body?.csrfToken) sessionStorage.setItem(TEACHER_CSRF_STORAGE_KEY, body.csrfToken);
+            // A newly created administrator uses the same endpoint as teachers,
+            // but their session belongs to the admin CSRF scope.
+            if (body?.csrfToken) {
+                sessionStorage.setItem(
+                    body?.user?.role === "admin" ? CSRF_STORAGE_KEY : TEACHER_CSRF_STORAGE_KEY,
+                    body.csrfToken
+                );
+            }
             return body;
         },
         async me() {
