@@ -187,6 +187,23 @@
             }
             return body.remark;
         },
+        async saveClassTeacherRemarkAsAdmin(remark) {
+            const { response, body } = await request(
+                `/admin/reports/${encodeURIComponent(remark.studentId)}/${encodeURIComponent(remark.classId)}/class-teacher-remarks`,
+                {
+                    method: "PUT",
+                    body: JSON.stringify({
+                        termId: remark.termId,
+                        remark: remark.remark
+                    })
+                }
+            );
+            if (!response.ok) {
+                throw new Error(body?.error ||
+                    "Class teacher remark could not be saved.");
+            }
+            return body.remark;
+        },
         async downloadAdminReports(payload) {
             const { response, body } = await request("/admin/reports/download", {
                 method: "POST",

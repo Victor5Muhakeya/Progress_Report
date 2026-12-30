@@ -80,6 +80,8 @@
     let remarksRequest = 0;
     let remarksEditingKey = "";
     let remarksSavingKey = "";
+    let remarksEditingClassTeacherKey = "";
+    let remarksSavingClassTeacherKey = "";
     let reportSelectedKey = "";
     let reportSelectedKeys = new Set();
     let printPreviewReports = null;
@@ -1309,8 +1311,28 @@
                 </div>
                 <section class="teacher-progress-remark">
                     <h3>Class Teacher's Remarks</h3>
-                    <p>${esc(student.classTeacherRemark || "No class teacher's remark recorded.")}${report.classTeacherName
+                    ${remarksEditingClassTeacherKey === key ? `
+                        <label class="sr-only" for="classTeacherRemark-${esc(student.studentId)}">
+                            Class teacher's remark for ${esc(student.studentName)}
+                        </label>
+                        <textarea class="form-control" id="classTeacherRemark-${esc(student.studentId)}"
+                            data-class-teacher-remark maxlength="2000"
+                            ${remarksSavingClassTeacherKey === key ? "disabled" : ""}>${esc(student.classTeacherRemark || "")}</textarea>
+                        <span data-class-teacher-remark-status role="status"></span>
+                        <button class="button button-primary" type="button"
+                            data-save-class-teacher-remark="${esc(key)}"
+                            ${remarksSavingClassTeacherKey === key ? "disabled" : ""}>
+                            ${remarksSavingClassTeacherKey === key ? "Saving…" : "Save remark"}
+                        </button>
+                        <button class="button button-outline" type="button"
+                            data-cancel-class-teacher-remark="${esc(key)}"
+                            ${remarksSavingClassTeacherKey === key ? "disabled" : ""}>Cancel</button>
+                    ` : `<p>${esc(student.classTeacherRemark || "No class teacher's remark recorded.")}${report.classTeacherName
                         ? ` <small>— ${esc(report.classTeacherName)}</small>` : ""}</p>
+                        <button class="button button-outline" type="button"
+                            data-edit-class-teacher-remark="${esc(key)}">
+                            ${student.classTeacherRemark ? "Edit class teacher remark" : "Add class teacher remark"}
+                        </button>`}
                 </section>`
                 : `<p class="principal-remark-empty">No submitted subject marks for this student in the selected term yet.</p>`;
             return `<article class="principal-remark-student" data-principal-remark-student="${esc(key)}">
@@ -1426,6 +1448,7 @@
         remarksError = null;
         remarksData = null;
         remarksEditingKey = "";
+        remarksEditingClassTeacherKey = "";
         if (remarksAcademicYearId && remarksTermId && remarksClassId) {
             loadAdminRemarks();
         } else {
@@ -2232,6 +2255,21 @@
             renderRemarks();
             return;
         }
+        const editClassTeacherRemark =
+            event.target.closest("[data-edit-class-teacher-remark]");
+        if (editClassTeacherRemark) {
+            remarksEditingClassTeacherKey =
+                editClassTeacherRemark.dataset.editClassTeacherRemark;
+            renderRemarks();
+            return;
+        }
+        const cancelClassTeacherRemark =
+            event.target.closest("[data-cancel-class-teacher-remark]");
+        if (cancelClassTeacherRemark) {
+            remarksEditingClassTeacherKey = "";
+            renderRemarks();
+            return;
+        }
         const remarksRetry = event.target.closest("[data-principal-remarks-retry]");
         if (remarksRetry) {
             if (remarksMetadataError) await loadRemarksMetadata();
@@ -2274,6 +2312,47 @@
                 textarea.disabled = false;
                 saveRemarkButton.disabled = false;
                 saveRemarkButton.textContent = "Save remark";
+            }
+            return;
+        }
+        const saveClassTeacherRemarkButton =
+            event.target.closest("[data-save-class-teacher-remark]");
+        if (saveClassTeacherRemarkButton && activeView === "marks") {
+            const key = saveClassTeacherRemarkButton.dataset.saveClassTeacherRemark;
+            const student = remarksData?.remarkStudents?.find(item =>
+                `${item.studentId}:${item.classId}` === key
+            );
+            const row = saveClassTeacherRemarkButton.closest("[data-principal-remark-student]");
+            const textarea = row?.querySelector("[data-class-teacher-remark]");
+            const status = row?.querySelector("[data-class-teacher-remark-status]");
+            if (!student || !textarea || !status || remarksSavingClassTeacherKey) return;
+            const remark = textarea.value.trim();
+            remarksSavingClassTeacherKey = key;
+            textarea.disabled = true;
+            saveClassTeacherRemarkButton.disabled = true;
+            saveClassTeacherRemarkButton.textContent = "Saving…";
+            status.textContent = "";
+            status.className = "";
+            try {
+                await window.EaglesAuth.saveClassTeacherRemarkAsAdmin({
+                    studentId: student.studentId,
+                    classId: student.classId,
+                    termId: remarksTermId,
+                    remark
+                });
+                student.classTeacherRemark = remark;
+                remarksSavingClassTeacherKey = "";
+                remarksEditingClassTeacherKey = "";
+                showToast("Class teacher remark saved.");
+                renderRemarks();
+            } catch (error) {
+                remarksSavingClassTeacherKey = "";
+                status.textContent = error.message ||
+                    "Class teacher remark could not be saved.";
+                status.className = "form-error";
+                textarea.disabled = false;
+                saveClassTeacherRemarkButton.disabled = false;
+                saveClassTeacherRemarkButton.textContent = "Save remark";
             }
             return;
         }

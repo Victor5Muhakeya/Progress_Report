@@ -1815,6 +1815,8 @@ test("admin reports filter by class and build complete and incomplete report car
     const remarkRosterYears = [];
     const assignmentWrites = [];
     const principalRemarkWrites = [];
+    const auditLogWrites = [];
+    const savedReportRemarks = [];
     const pool = {
         async query(sql, parameters = []) {
             const query = sql.replace(/\s+/g, " ").trim();
@@ -1914,7 +1916,17 @@ test("admin reports filter by class and build complete and incomplete report car
                     }
                     if (query.startsWith("INSERT INTO student_report_remarks")) {
                         principalRemarkWrites.push({ query, parameters });
+                        savedReportRemarks.push({
+                            studentId: parameters[0],
+                            classId: parameters[1],
+                            remarkType: parameters[4],
+                            remark: parameters[5]
+                        });
                         return { rows: [{ id: "principal-remark-id" }] };
+                    }
+                    if (query.startsWith("INSERT INTO audit_logs")) {
+                        auditLogWrites.push({ parameters });
+                        return { rows: [{ id: "audit-log-id" }] };
                     }
                     if (query.startsWith("SELECT DISTINCT ON (assignments.class_id)")) {
                         return { rows: [] };
@@ -1930,7 +1942,19 @@ test("admin reports filter by class and build complete and incomplete report car
                         return { rows: [] };
                     }
                     if (query.startsWith("SELECT DISTINCT ON ( remarks.student_id")) {
-                        return { rows: [] };
+                        const matched = savedReportRemarks.filter(remarkEntry =>
+                            remarkEntry.classId === classA &&
+                            remarkStudentRows.some(student =>
+                                student.studentId === remarkEntry.studentId)
+                        );
+                        return {
+                            rows: matched.map(remarkEntry => ({
+                                studentId: remarkEntry.studentId,
+                                classId: remarkEntry.classId,
+                                remarkType: remarkEntry.remarkType,
+                                remark: remarkEntry.remark
+                            }))
+                        };
                     }
                     throw new Error(`Unexpected report context query: ${query}`);
                 },
@@ -2085,6 +2109,104 @@ test("admin reports filter by class and build complete and incomplete report car
         assert.equal(principalRemarkWrites[0].parameters[3], termId);
         assert.equal(principalRemarkWrites[0].parameters[5], "Promoted to Form 3.");
 
+        const classTeacherRemarkUrl =
+            `${baseUrl}/api/admin/reports/${reportRows[0].studentId}/${classA}/class-teacher-remarks`;
+        const classTeacherRemarkPayload = {
+            termId,
+            remark: "Amina is a disciplined and hardworking student."
+        };
+        const unauthClassTeacherRemark = await fetch(classTeacherRemarkUrl, {
+            method: "PUT",
+            headers: { Origin: "http://localhost:5501", "Content-Type": "application/json" },
+            body: JSON.stringify(classTeacherRemarkPayload)
+        });
+        assert.equal(unauthClassTeacherRemark.status, 401);
+
+        const nonAdminClassTeacherRemark = await fetch(classTeacherRemarkUrl, {
+            method: "PUT",
+            headers: {
+                Origin: "http://localhost:5501",
+                Cookie: `eagles_session=${rawNonAdminToken}`,
+                "X-CSRF-Token": csrfToken,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(classTeacherRemarkPayload)
+        });
+        assert.equal(nonAdminClassTeacherRemark.status, 401);
+
+        // Teachers cannot edit administration (Principal) remarks: admin
+        // endpoints reject non-admin sessions.
+        const nonAdminPrincipalRemark = await fetch(
+            `${baseUrl}/api/admin/reports/${reportRows[0].studentId}/${classA}/principal-remarks`,
+            {
+                method: "PUT",
+                headers: {
+                    Origin: "http://localhost:5501",
+                    Cookie: `eagles_session=${rawNonAdminToken}`,
+                    "X-CSRF-Token": csrfToken,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({ termId, remark: "Teacher cannot write this." })
+            }
+        );
+        assert.equal(nonAdminPrincipalRemark.status, 401);
+        assert.equal(
+            principalRemarkWrites.some(entry =>
+                entry.parameters[5] === "Teacher cannot write this."),
+            false
+        );
+
+        const classTeacherRemarkResponse = await fetch(classTeacherRemarkUrl, {
+            method: "PUT",
+            headers: assignmentHeaders,
+            body: JSON.stringify(classTeacherRemarkPayload)
+        });
+        assert.equal(classTeacherRemarkResponse.status, 200);
+        const savedClassTeacherRemark = await classTeacherRemarkResponse.json();
+        assert.equal(savedClassTeacherRemark.remark.revision, 1);
+        assert.equal(
+            savedReportRemarks.some(entry =>
+                entry.studentId === reportRows[0].studentId &&
+                entry.remarkType === "class_teacher" &&
+                entry.remark === classTeacherRemarkPayload.remark),
+            true
+        );
+        assert.ok(auditLogWrites.some(entry =>
+            entry.parameters[1] === "update" &&
+            entry.parameters[2] === "student_report_remark" &&
+            entry.parameters[4].includes("class_teacher"))
+        );
+
+        // The saved class-teacher remark now flows back into the admin
+        // report payload (the teacher-portal read and PDF use the same row).
+        const reportsAfterRemark = await fetch(
+            `${baseUrl}/api/admin/reports?termId=${termId}&classId=${classA}&search=Kato`,
+            { headers: { Cookie: `eagles_session=${rawAdminToken}` } }
+        );
+        assert.equal(reportsAfterRemark.status, 200);
+        const afterBody = await reportsAfterRemark.json();
+        assert.equal(afterBody.reports[0].classTeacherRemark,
+            classTeacherRemarkPayload.remark);
+
+        // Subject remarks live on the marks tables, not student_report_remarks:
+        // the admin remark endpoints cannot touch them, so a subject remark sent
+        // to either endpoint is rejected as a validation error.
+        const subjectRemarkViaClassTeacher = await fetch(classTeacherRemarkUrl, {
+            method: "PUT",
+            headers: assignmentHeaders,
+            body: JSON.stringify({ termId, remark: "Try harder next term", subjectId: mathId })
+        });
+        assert.equal(subjectRemarkViaClassTeacher.status, 400);
+        const subjectRemarkViaPrincipal = await fetch(
+            `${baseUrl}/api/admin/reports/${reportRows[0].studentId}/${classA}/principal-remarks`,
+            {
+                method: "PUT",
+                headers: assignmentHeaders,
+                body: JSON.stringify({ termId, remark: "Try harder next term", subjectId: mathId })
+            }
+        );
+        assert.equal(subjectRemarkViaPrincipal.status, 400);
+
         const downloadHeaders = {
             Origin: "http://localhost:5501",
             Cookie: `eagles_session=${rawAdminToken}`,
@@ -2231,6 +2353,10 @@ test("teacher pages keep result entry in My Results and avoid browser report sto
     assert.match(dashboard, /teacherReports/);
     assert.match(adminDashboard, /data-save-class-teacher-assignment/);
     assert.match(adminDashboard, /data-save-principal-remark/);
+    assert.match(adminDashboard, /data-save-class-teacher-remark/);
+    assert.match(adminDashboard, /data-edit-class-teacher-remark/);
+    assert.match(adminDashboard, /Class Teacher's Remarks/);
+    assert.match(adminDashboard, /saveClassTeacherRemarkAsAdmin/);
     assert.match(adminDashboard, /data-principal-remarks-class/);
     assert.match(adminDashboard, /data-principal-remarks-year/);
     assert.match(adminDashboard, /data-principal-remarks-term/);

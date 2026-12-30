@@ -1860,6 +1860,77 @@ export function createAdminRouter({
         }
     );
 
+    router.put("/reports/:studentId/:classId/class-teacher-remarks",
+        authenticate, requireCsrf,
+        validateRequest({
+            params: reportRemarkParamsSchema,
+            body: principalRemarkSchema
+        }),
+        async (request, response) => {
+            const { studentId, classId } = request.validated.params;
+            const { termId, remark } = request.validated.body;
+            try {
+                const saved = await withRequestContext(
+                    poolProvider(),
+                    { role: "admin" },
+                    async client => {
+                        const { rows } = await client.query(`
+                            SELECT enrollment.academic_year_id AS "academicYearId"
+                            FROM student_class_assignments AS enrollment
+                            JOIN terms
+                              ON terms.id = $3
+                             AND terms.academic_year_id = enrollment.academic_year_id
+                            WHERE enrollment.student_id = $1
+                              AND enrollment.class_id = $2
+                              AND enrollment.status IN
+                                  ('active', 'transferred', 'completed')
+                            LIMIT 1
+                        `, [studentId, classId, termId]);
+                        if (!rows[0]) {
+                            const error = new Error(
+                                "Student report not found for the selected class and term."
+                            );
+                            error.status = 404;
+                            throw error;
+                        }
+                        const revision = await appendStudentReportRemark(client, {
+                            studentId,
+                            classId,
+                            academicYearId: rows[0].academicYearId,
+                            termId,
+                            remarkType: "class_teacher",
+                            remark,
+                            updatedByUserId: request.auth.userId
+                        });
+                        await client.query(`
+                            INSERT INTO audit_logs
+                                (actor_user_id, action, entity_type, entity_id, details)
+                            VALUES ($1, $2, $3, $4, $5)
+                        `, [
+                            request.auth.userId,
+                            "update",
+                            "student_report_remark",
+                            studentId,
+                            JSON.stringify({
+                                remarkType: "class_teacher",
+                                classId,
+                                termId,
+                                revision
+                            })
+                        ]);
+                        return { studentId, classId, termId, remark, revision };
+                    }
+                );
+                return response.json({ remark: saved });
+            } catch (error) {
+                if (error.status === 404) {
+                    return response.status(404).json({ error: error.message });
+                }
+                throw error;
+            }
+        }
+    );
+
     router.post("/reports/download", authenticate, requireCsrf,
         validateRequest({ body: reportDownloadSchema }),
         async (request, response, next) => {
