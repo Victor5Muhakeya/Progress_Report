@@ -2,6 +2,13 @@ const loginForm = document.querySelector("#loginForm");
 const loginMessage = document.querySelector("#loginMessage");
 const loginEmail = document.querySelector("#loginEmail");
 const loginPassword = document.querySelector("#loginPassword");
+const loginButton = document.getElementById("loginButton");
+const loginStatus = document.querySelector("#loginStatus");
+const buttonLabel = loginButton?.querySelector?.(".button-label");
+const buttonLabelRestingHtml = buttonLabel?.innerHTML ?? "";
+const SIGN_IN_LABEL = "Sign in";
+const SIGNING_IN_LABEL = "Signing in...";
+let isSigningIn = false;
 
 document.querySelectorAll("[data-password-toggle]").forEach(toggle => {
     toggle.addEventListener("click", () => {
@@ -13,8 +20,33 @@ document.querySelectorAll("[data-password-toggle]").forEach(toggle => {
     });
 });
 
+function setLoginLoading(loading) {
+    isSigningIn = loading;
+    if (loginButton) {
+        loginButton.disabled = loading;
+        loginButton.classList.toggle("is-loading", loading);
+        loginButton.setAttribute("aria-busy", loading ? "true" : "false");
+        if (buttonLabel) {
+            if (loading) {
+                buttonLabel.textContent = "Signing in...";
+            } else {
+                buttonLabel.innerHTML = buttonLabelRestingHtml;
+            }
+        }
+    }
+    if (loginForm) {
+        loginForm.setAttribute("aria-busy", loading ? "true" : "false");
+    }
+    if (loginEmail) loginEmail.disabled = loading;
+    if (loginPassword) loginPassword.disabled = loading;
+    if (loginStatus) {
+        loginStatus.textContent = loading ? "Signing in, please wait" : "";
+    }
+}
+
 loginForm?.addEventListener("submit", async event => {
     event.preventDefault();
+    if (isSigningIn) return;
     clearLoginMessage();
     if (!loginEmail.value.trim()) {
         showLoginMessage("Add your email address.", loginEmail);
@@ -29,8 +61,9 @@ loginForm?.addEventListener("submit", async event => {
         return;
     }
 
-    const button = document.getElementById("loginButton");
-    button.disabled = true;
+    // Loading state stays on through the whole request and until the
+    // redirect starts; only a failure restores the form.
+    setLoginLoading(true);
     try {
         try {
             await window.EaglesAuth.login(loginEmail.value, loginPassword.value);
@@ -45,8 +78,7 @@ loginForm?.addEventListener("submit", async event => {
         }
     } catch {
         showLoginMessage("Invalid email or password.");
-    } finally {
-        button.disabled = false;
+        setLoginLoading(false);
     }
 });
 
